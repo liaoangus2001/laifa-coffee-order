@@ -7,8 +7,8 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=LXGW+WenKai+TC:wght@400;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=2" />
-  <link rel="stylesheet" href="./staff.css?v=2" />
+  <link rel="stylesheet" href="./styles.css?v=3" />
+  <link rel="stylesheet" href="./staff.css?v=3" />
 </head>
 <body>
   <!-- 員工登入鎖定畫面 -->
@@ -166,10 +166,12 @@
         <button type="button" class="icon-close-btn" data-close-dialog aria-label="關閉視窗">✕</button>
       </div>
 
-      <div class="modal-body board-body">
-        <!-- 分類頁籤 -->
+      <!-- 固定於頂部的分類頁籤（捲動清單時不會消失或被壓縮） -->
+      <div class="menu-mgr-tabs-bar">
         <div class="category-tabs menu-mgr-tabs" id="menuMgrTabs"></div>
+      </div>
 
+      <div class="modal-body board-body">
         <!-- 今日甜點白板公告與常用甜點快速加入（切換到甜點或全部時顯示） -->
         <div class="board-block" id="dessertQuickPanel">
           <label for="dessertNoteInput" class="option-group-label">

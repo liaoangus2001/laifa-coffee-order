@@ -672,8 +672,15 @@
   flex-wrap: wrap;
 }
 
+.menu-mgr-tabs-bar {
+  flex-shrink: 0;
+  padding: 10px 18px 8px;
+  border-bottom: 1px solid var(--border-base);
+  background: var(--bg-page);
+}
+
 .menu-mgr-tabs {
-  padding-bottom: 4px;
+  padding-bottom: 2px;
 }
 
 .edit-order-meta-grid {
@@ -850,5 +857,9 @@
   .board-card {
     max-height: 70vh;
     max-height: min(calc(100svh - 72px), calc(100dvh - 56px));
+  }
+
+  .menu-mgr-tabs-bar {
+    padding: 8px 14px 6px;
   }
 }
