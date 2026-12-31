@@ -2,7 +2,7 @@
 <html lang="zh-Hant">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>來發咖啡｜員工接單系統</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -72,18 +72,18 @@
           <span class="brand-seal" aria-hidden="true">來發</span>
           <div class="brand-text">
             <h1 class="brand-title">來發咖啡｜員工接單</h1>
-            <p class="brand-subtitle">即時訂單看板・出餐進度管理</p>
+            <p class="brand-subtitle">即時訂單看板・菜單與訂單管理</p>
           </div>
         </div>
 
-        <div class="header-controls">
+        <div class="header-controls staff-header-controls">
           <span class="conn-indicator" id="connIndicator">
             <span class="conn-dot"></span>
             <span id="connText">連線中</span>
           </span>
 
-          <button type="button" class="ghost-btn board-open-btn" id="openBoardBtn">
-            今日甜點白板 <span class="count-badge" id="boardActiveCount">0</span>
+          <button type="button" class="ghost-btn board-open-btn" id="openMenuManagerBtn">
+            菜單／甜點管理 <span class="count-badge" id="menuActiveCount">0</span>
           </button>
 
           <button type="button" class="ghost-btn" id="soundToggleBtn" aria-pressed="true">
@@ -154,79 +154,227 @@
     </main>
   </div>
 
-  <!-- 今日甜點白板管理 Dialog -->
-  <dialog id="boardDialog" class="modal-dialog board-dialog" aria-labelledby="boardDialogTitle">
+  <!-- 全菜單與今日甜點白板管理 Dialog -->
+  <dialog id="menuManagerDialog" class="modal-dialog board-dialog" aria-labelledby="menuManagerTitle">
     <div class="modal-card board-card">
       <div class="modal-header">
         <div>
-          <span class="modal-category">TODAY'S DESSERT WHITEBOARD</span>
-          <h3 class="modal-title" id="boardDialogTitle">今日甜點小白板管理</h3>
-          <p class="modal-desc">顧客端「每日手作甜點」將完全依此處發布的品項與售完狀態即時顯示。</p>
+          <span class="modal-category">STORE MENU &amp; WHITEBOARD</span>
+          <h3 class="modal-title" id="menuManagerTitle">全菜單與今日甜點白板管理</h3>
+          <p class="modal-desc">所有飲品與今日甜點皆可自由新增、修改價格與說明、標記售完或移除；發布後即刻同步至顧客點餐頁。</p>
         </div>
         <button type="button" class="icon-close-btn" data-close-dialog aria-label="關閉視窗">✕</button>
       </div>
 
       <div class="modal-body board-body">
-        <!-- 白板公告 -->
-        <div class="board-block">
-          <label for="boardNoteInput" class="option-group-label">
-            <span>今日白板公告（選填）</span>
-            <span class="option-group-hint" id="boardUpdatedHint">尚未發布</span>
+        <!-- 分類頁籤 -->
+        <div class="category-tabs menu-mgr-tabs" id="menuMgrTabs"></div>
+
+        <!-- 今日甜點白板公告與常用甜點快速加入（切換到甜點或全部時顯示） -->
+        <div class="board-block" id="dessertQuickPanel">
+          <label for="dessertNoteInput" class="option-group-label">
+            <span>今日甜點白板公告（選填）</span>
+            <span class="option-group-hint" id="menuUpdatedHint">尚未發布自訂菜單</span>
           </label>
           <input
             type="text"
-            id="boardNoteInput"
+            id="dessertNoteInput"
             class="text-control full-width"
-            placeholder="例如：肉桂捲下午兩點第二批出爐、今日提拉米蘇使用格蘭利威威士忌"
-            maxlength="100"
+            placeholder="例如：肉桂捲下午兩點第二批出爐、今日提拉米蘇使用威士忌配方"
+            maxlength="120"
           />
-        </div>
 
-        <!-- 快速加入常用甜點 -->
-        <div class="board-block">
-          <div class="option-group-label">
-            <span>常用手作甜點快速加入</span>
-            <button type="button" class="text-link-btn" id="loadAllPresetsBtn">一鍵全部加入</button>
+          <div class="option-group-label" style="margin-top:6px;">
+            <span>常用手作甜點快速加入白板</span>
+            <button type="button" class="text-link-btn" id="loadAllDessertPresetsBtn">全部甜點加入</button>
           </div>
           <div class="preset-chips" id="presetChips"></div>
         </div>
 
-        <!-- 新增當日限定甜點 -->
-        <form id="addCustomDessertForm" class="board-block custom-dessert-form">
+        <!-- 新增／編輯品項表單 -->
+        <form id="menuItemForm" class="board-block custom-dessert-form">
           <div class="option-group-label">
-            <span>新增當日限定甜點</span>
-            <span class="option-group-hint">輸入後點「加入白板」</span>
+            <span id="menuItemFormHeading">新增菜單品項</span>
+            <button type="button" class="text-link-btn is-hidden" id="cancelItemEditBtn">取消編輯改為新增</button>
           </div>
+
           <div class="custom-dessert-row">
-            <input type="text" id="newDessertName" class="text-control" placeholder="甜點名稱（例：藍莓戚風）" maxlength="36" required />
-            <input type="number" id="newDessertPrice" class="text-control price-input" placeholder="價格" min="0" max="9999" required />
-            <input type="text" id="newDessertTag" class="text-control tag-input" placeholder="標籤（選填）" maxlength="8" />
+            <select id="editItemCategory" class="select-control category-select" aria-label="品項分類">
+              <option value="black">黑咖啡・義式</option>
+              <option value="latte">拿鐵・特調</option>
+              <option value="pour-over">手沖單品</option>
+              <option value="tea">茶飲・歐蕾</option>
+              <option value="dessert">每日手作甜點（白板）</option>
+            </select>
+            <input type="text" id="editItemName" class="text-control" placeholder="品項名稱（例：海鹽焦糖拿鐵）" maxlength="44" required />
+            <input type="number" id="editItemPrice" class="text-control price-input" placeholder="內用價" min="0" max="9999" required />
+            <input type="text" id="editItemTag" class="text-control tag-input" placeholder="標籤（選填）" maxlength="10" />
           </div>
+
           <div class="custom-dessert-row">
-            <input type="text" id="newDessertDesc" class="text-control full-width" placeholder="風味說明（選填，例：手工藍莓果醬搭法芙娜鮮奶油）" maxlength="90" />
+            <input type="text" id="editItemDesc" class="text-control full-width" placeholder="風味說明（選填）" maxlength="140" />
           </div>
-          <div class="custom-dessert-actions">
+
+          <!-- 飲品專屬規格設定 -->
+          <div class="drink-spec-row" id="drinkSpecControls">
+            <select id="editItemTemps" class="select-control" aria-label="冷熱供應">
+              <option value="both">熱飲／冰飲皆供應</option>
+              <option value="hot">僅熱飲</option>
+              <option value="iced">僅冰飲</option>
+            </select>
+            <select id="editItemSugar" class="select-control" aria-label="甜度設定">
+              <option value="adjustable">甜度可調</option>
+              <option value="fixed">甜度固定</option>
+            </select>
             <label class="heat-check">
-              <input type="checkbox" id="newDessertCanHeat" />
-              <span>提供「微烤加熱」選項（如肉桂捲、可麗露）</span>
+              <input type="checkbox" id="editItemAddonOat" />
+              <span>可換燕麥奶</span>
             </label>
-            <button type="submit" class="secondary-btn">＋加入白板</button>
+            <label class="heat-check">
+              <input type="checkbox" id="editItemAddonShot" />
+              <span>可加濃縮</span>
+            </label>
+          </div>
+
+          <!-- 甜點專屬規格設定 -->
+          <div class="drink-spec-row is-hidden" id="dessertSpecControls">
+            <label class="heat-check">
+              <input type="checkbox" id="editItemCanHeat" />
+              <span>提供「微烤加熱」選項（如肉桂捲、司康）</span>
+            </label>
+          </div>
+
+          <div class="custom-dessert-actions">
+            <span class="option-group-hint">新增或修改後，請按最下方「儲存並發布至點餐頁」生效</span>
+            <button type="submit" class="secondary-btn" id="saveMenuItemFormBtn">＋加入菜單列表</button>
           </div>
         </form>
 
-        <!-- 今日白板目前品項列表 -->
+        <!-- 目前菜單品項清單 -->
         <div class="board-block">
           <div class="option-group-label">
-            <span>今日白板品項（<span id="boardDraftCount">0</span>）</span>
-            <button type="button" class="text-link-btn" id="clearBoardDraftBtn">清空今日白板</button>
+            <span>目前菜單品項（<span id="menuDraftCount">0</span>）</span>
+            <button type="button" class="text-link-btn" id="resetDefaultDrinksBtn">還原預設飲品</button>
           </div>
-          <div class="board-items-list" id="boardItemsList"></div>
+          <div class="board-items-list" id="menuDraftList"></div>
         </div>
       </div>
 
       <div class="modal-footer board-footer">
         <button type="button" class="secondary-btn" data-close-dialog>取消</button>
-        <button type="button" class="primary-btn" id="publishBoardBtn">儲存並發布至點餐頁</button>
+        <button type="button" class="primary-btn" id="publishMenuBtn">儲存並發布至點餐頁</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- 員工修改訂單 Dialog -->
+  <dialog id="editOrderDialog" class="modal-dialog board-dialog" aria-labelledby="editOrderTitle">
+    <form class="modal-card board-card" id="editOrderForm">
+      <div class="modal-header">
+        <div>
+          <span class="modal-category" id="editOrderNoBadge">LF-001</span>
+          <h3 class="modal-title" id="editOrderTitle">修改訂單內容</h3>
+          <p class="modal-desc">可更正誤點的品項、數量、規格、桌號、外帶／內用或會員折抵，儲存後立即同步。</p>
+        </div>
+        <button type="button" class="icon-close-btn" data-close-dialog aria-label="關閉視窗">✕</button>
+      </div>
+
+      <div class="modal-body board-body">
+        <!-- 基本訂單設定 -->
+        <div class="edit-order-meta-grid">
+          <div class="edit-field">
+            <label for="editOrderDiningMode" class="field-label">用餐方式</label>
+            <select id="editOrderDiningMode" class="select-control full-width">
+              <option value="dine-in">內用</option>
+              <option value="takeout">外帶（飲品每杯折 20）</option>
+            </select>
+          </div>
+
+          <div class="edit-field" id="editOrderTableWrap">
+            <label for="editOrderTableNo" class="field-label">桌號</label>
+            <input type="text" id="editOrderTableNo" class="text-control full-width" placeholder="例如：A1、吧台 1" maxlength="16" />
+          </div>
+
+          <div class="edit-field is-hidden" id="editOrderCustomerWrap">
+            <label for="editOrderCustomerName" class="field-label">取餐稱呼</label>
+            <input type="text" id="editOrderCustomerName" class="text-control full-width" placeholder="例如：陳小姐" maxlength="20" />
+          </div>
+
+          <div class="edit-field">
+            <label for="editOrderStatus" class="field-label">訂單狀態</label>
+            <select id="editOrderStatus" class="select-control full-width">
+              <option value="pending">新訂單・待接單</option>
+              <option value="preparing">製作中</option>
+              <option value="ready">可取餐</option>
+              <option value="completed">已完成</option>
+              <option value="cancelled">已取消</option>
+            </select>
+          </div>
+        </div>
+
+        <label class="heat-check edit-member-check">
+          <input type="checkbox" id="editOrderIsMember" />
+          <span>認定為來發會員（全品項每件折 10 元）</span>
+        </label>
+
+        <!-- 訂單品項清單 -->
+        <div class="board-block">
+          <div class="option-group-label">
+            <span>訂單品項明細</span>
+            <span class="option-group-hint">可直接改數量、規格、單價或移除</span>
+          </div>
+          <div class="edit-order-items" id="editOrderItemsList"></div>
+        </div>
+
+        <!-- 加點品項到這張訂單 -->
+        <div class="board-block add-to-order-bar">
+          <label for="editOrderAddSelect" class="option-group-label">
+            <span>加點品項到此訂單</span>
+          </label>
+          <div class="custom-dessert-row">
+            <select id="editOrderAddSelect" class="select-control" style="flex:1 1 200px;"></select>
+            <button type="button" class="secondary-btn" id="editOrderAddBtn">＋加入訂單</button>
+          </div>
+        </div>
+
+        <!-- 整筆備註 -->
+        <div class="board-block">
+          <label for="editOrderNote" class="option-group-label">
+            <span>整筆訂單備註</span>
+          </label>
+          <input type="text" id="editOrderNote" class="text-control full-width" placeholder="整筆備註（選填）" maxlength="80" />
+        </div>
+
+        <!-- 即時重算金額預覽 -->
+        <div class="edit-order-totals-preview" id="editOrderTotalsPreview"></div>
+      </div>
+
+      <div class="modal-footer board-footer">
+        <button type="button" class="secondary-btn" data-close-dialog>取消</button>
+        <button type="submit" class="primary-btn" id="saveEditOrderBtn">儲存訂單修改</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- 確認刪除訂單 Dialog -->
+  <dialog id="deleteOrderDialog" class="modal-dialog" aria-labelledby="deleteOrderTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <span class="modal-category">CONFIRM DELETE</span>
+          <h3 class="modal-title" id="deleteOrderTitle">確認永久刪除訂單？</h3>
+        </div>
+        <button type="button" class="icon-close-btn" data-close-dialog aria-label="關閉視窗">✕</button>
+      </div>
+      <div class="modal-body">
+        <p id="deleteOrderSummary" style="margin:0;line-height:1.7;"></p>
+        <p style="margin:0;font-size:0.88rem;color:var(--accent-seal);">
+          刪除後該筆訂單將無法復原，並同步從今日有效單數與今日營業額中移除。
+        </p>
+      </div>
+      <div class="modal-footer board-footer">
+        <button type="button" class="secondary-btn" data-close-dialog>取消</button>
+        <button type="button" class="primary-btn ticket-main-btn--accept" id="confirmDeleteOrderBtn">確認永久刪除</button>
       </div>
     </div>
   </dialog>

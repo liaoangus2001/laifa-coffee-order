@@ -1,19 +1,24 @@
 /**
- * 來發咖啡｜員工接單系統前端（自動支援 Firebase Firestore 雲端模式與本機伺服器模式）
+ * 來發咖啡｜員工接單系統前端
+ * 支援：即時收單響鈴、認定會員折抵、全菜單與今日甜點白板編輯、修改訂單、刪除訂單
  */
 
-import { DESSERT_PRESETS, MEMBER_ITEM_DISCOUNT } from './menu-data.js';
+import { CATEGORIES, DESSERT_PRESETS, MEMBER_ITEM_DISCOUNT } from './menu-data.js';
 import {
   getBackendMode,
+  getDefaultStoreMenu,
+  recalculateOrderTotals,
   checkStaffSession,
   loginStaff,
   logoutStaff,
   fetchTodayOrdersForStaff,
   subscribeStaffOrders,
+  updateStaffOrder,
   updateStaffOrderStatus,
   updateStaffOrderMember,
-  subscribeDessertBoard,
-  saveDessertBoard
+  deleteStaffOrder,
+  subscribeStoreMenu,
+  saveStoreMenu
 } from './order-service.js';
 
 const STATUS_META = {
@@ -30,9 +35,16 @@ const state = {
   filter: 'active',
   soundEnabled: true,
   unsubscribeOrders: null,
-  unsubscribeBoard: null,
-  board: { items: [], note: '', updatedAt: '' },
-  draftBoardItems: [],
+  unsubscribeMenu: null,
+  storeMenu: getDefaultStoreMenu(),
+  // 菜單管理暫存狀態
+  draftMenuItems: [],
+  menuMgrCategory: 'all',
+  editingMenuIndex: null,
+  // 修改／刪除訂單暫存狀態
+  editingOrder: null,
+  draftOrderItems: [],
+  deletingOrder: null,
   audioCtx: null,
   flashedIds: new Set()
 };
@@ -51,23 +63,8 @@ const els = {
   staffApp: document.getElementById('staffApp'),
   connIndicator: document.getElementById('connIndicator'),
   connText: document.getElementById('connText'),
-  openBoardBtn: document.getElementById('openBoardBtn'),
-  boardActiveCount: document.getElementById('boardActiveCount'),
-  boardDialog: document.getElementById('boardDialog'),
-  boardNoteInput: document.getElementById('boardNoteInput'),
-  boardUpdatedHint: document.getElementById('boardUpdatedHint'),
-  presetChips: document.getElementById('presetChips'),
-  loadAllPresetsBtn: document.getElementById('loadAllPresetsBtn'),
-  addCustomDessertForm: document.getElementById('addCustomDessertForm'),
-  newDessertName: document.getElementById('newDessertName'),
-  newDessertPrice: document.getElementById('newDessertPrice'),
-  newDessertTag: document.getElementById('newDessertTag'),
-  newDessertDesc: document.getElementById('newDessertDesc'),
-  newDessertCanHeat: document.getElementById('newDessertCanHeat'),
-  boardDraftCount: document.getElementById('boardDraftCount'),
-  clearBoardDraftBtn: document.getElementById('clearBoardDraftBtn'),
-  boardItemsList: document.getElementById('boardItemsList'),
-  publishBoardBtn: document.getElementById('publishBoardBtn'),
+  openMenuManagerBtn: document.getElementById('openMenuManagerBtn'),
+  menuActiveCount: document.getElementById('menuActiveCount'),
   soundToggleBtn: document.getElementById('soundToggleBtn'),
   refreshBtn: document.getElementById('refreshBtn'),
   logoutBtn: document.getElementById('logoutBtn'),
@@ -86,7 +83,59 @@ const els = {
   staffClock: document.getElementById('staffClock'),
   ordersGrid: document.getElementById('ordersGrid'),
   printTicketRoot: document.getElementById('printTicketRoot'),
-  toast: document.getElementById('toast')
+  toast: document.getElementById('toast'),
+
+  // 全菜單與甜點白板管理 Dialog
+  menuManagerDialog: document.getElementById('menuManagerDialog'),
+  menuMgrTabs: document.getElementById('menuMgrTabs'),
+  dessertQuickPanel: document.getElementById('dessertQuickPanel'),
+  dessertNoteInput: document.getElementById('dessertNoteInput'),
+  menuUpdatedHint: document.getElementById('menuUpdatedHint'),
+  presetChips: document.getElementById('presetChips'),
+  loadAllDessertPresetsBtn: document.getElementById('loadAllDessertPresetsBtn'),
+  menuItemForm: document.getElementById('menuItemForm'),
+  menuItemFormHeading: document.getElementById('menuItemFormHeading'),
+  cancelItemEditBtn: document.getElementById('cancelItemEditBtn'),
+  editItemCategory: document.getElementById('editItemCategory'),
+  editItemName: document.getElementById('editItemName'),
+  editItemPrice: document.getElementById('editItemPrice'),
+  editItemTag: document.getElementById('editItemTag'),
+  editItemDesc: document.getElementById('editItemDesc'),
+  drinkSpecControls: document.getElementById('drinkSpecControls'),
+  dessertSpecControls: document.getElementById('dessertSpecControls'),
+  editItemTemps: document.getElementById('editItemTemps'),
+  editItemSugar: document.getElementById('editItemSugar'),
+  editItemAddonOat: document.getElementById('editItemAddonOat'),
+  editItemAddonShot: document.getElementById('editItemAddonShot'),
+  editItemCanHeat: document.getElementById('editItemCanHeat'),
+  saveMenuItemFormBtn: document.getElementById('saveMenuItemFormBtn'),
+  menuDraftCount: document.getElementById('menuDraftCount'),
+  resetDefaultDrinksBtn: document.getElementById('resetDefaultDrinksBtn'),
+  menuDraftList: document.getElementById('menuDraftList'),
+  publishMenuBtn: document.getElementById('publishMenuBtn'),
+
+  // 修改訂單 Dialog
+  editOrderDialog: document.getElementById('editOrderDialog'),
+  editOrderForm: document.getElementById('editOrderForm'),
+  editOrderNoBadge: document.getElementById('editOrderNoBadge'),
+  editOrderDiningMode: document.getElementById('editOrderDiningMode'),
+  editOrderTableWrap: document.getElementById('editOrderTableWrap'),
+  editOrderTableNo: document.getElementById('editOrderTableNo'),
+  editOrderCustomerWrap: document.getElementById('editOrderCustomerWrap'),
+  editOrderCustomerName: document.getElementById('editOrderCustomerName'),
+  editOrderStatus: document.getElementById('editOrderStatus'),
+  editOrderIsMember: document.getElementById('editOrderIsMember'),
+  editOrderItemsList: document.getElementById('editOrderItemsList'),
+  editOrderAddSelect: document.getElementById('editOrderAddSelect'),
+  editOrderAddBtn: document.getElementById('editOrderAddBtn'),
+  editOrderNote: document.getElementById('editOrderNote'),
+  editOrderTotalsPreview: document.getElementById('editOrderTotalsPreview'),
+  saveEditOrderBtn: document.getElementById('saveEditOrderBtn'),
+
+  // 刪除訂單確認 Dialog
+  deleteOrderDialog: document.getElementById('deleteOrderDialog'),
+  deleteOrderSummary: document.getElementById('deleteOrderSummary'),
+  confirmDeleteOrderBtn: document.getElementById('confirmDeleteOrderBtn')
 };
 
 let toastTimer = null;
@@ -95,9 +144,7 @@ function showToast(msg) {
   els.toast.textContent = msg;
   els.toast.classList.add('is-visible');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => {
-    els.toast.classList.remove('is-visible');
-  }, 2400);
+  toastTimer = setTimeout(() => els.toast.classList.remove('is-visible'), 2500);
 }
 
 function escapeHtml(str) {
@@ -113,6 +160,10 @@ function formatPrice(num) {
   return `$${Math.max(0, Number(num) || 0)}`;
 }
 
+function getCategoryName(id) {
+  return CATEGORIES.find((c) => c.id === id)?.name || id;
+}
+
 /* ==========================================================================
    柔和咖啡廳新單提示音（Web Audio API）
    ========================================================================== */
@@ -121,14 +172,10 @@ function unlockAudio() {
   try {
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     if (!AudioCtx) return;
-    if (!state.audioCtx) {
-      state.audioCtx = new AudioCtx();
-    }
-    if (state.audioCtx.state === 'suspended') {
-      state.audioCtx.resume();
-    }
+    if (!state.audioCtx) state.audioCtx = new AudioCtx();
+    if (state.audioCtx.state === 'suspended') state.audioCtx.resume();
   } catch {
-    // 忽略音效權限限制
+    // 忽略音效限制
   }
 }
 
@@ -138,26 +185,22 @@ function playNewOrderChime() {
     unlockAudio();
     const ctx = state.audioCtx;
     if (!ctx) return;
-
     const now = ctx.currentTime;
-    const notes = [587.33, 880.0];
-    notes.forEach((freq, idx) => {
+    [587.33, 880.0].forEach((freq, idx) => {
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.type = 'sine';
       osc.frequency.setValueAtTime(freq, now + idx * 0.14);
-
       gain.gain.setValueAtTime(0.001, now + idx * 0.14);
       gain.gain.exponentialRampToValueAtTime(0.22, now + idx * 0.14 + 0.02);
       gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.14 + 0.42);
-
       osc.connect(gain);
       gain.connect(ctx.destination);
       osc.start(now + idx * 0.14);
       osc.stop(now + idx * 0.14 + 0.45);
     });
   } catch {
-    // 忽略無法播放
+    // 忽略
   }
 }
 
@@ -176,9 +219,9 @@ function stopSubscription() {
     state.unsubscribeOrders();
     state.unsubscribeOrders = null;
   }
-  if (typeof state.unsubscribeBoard === 'function') {
-    state.unsubscribeBoard();
-    state.unsubscribeBoard = null;
+  if (typeof state.unsubscribeMenu === 'function') {
+    state.unsubscribeMenu();
+    state.unsubscribeMenu = null;
   }
 }
 
@@ -192,10 +235,8 @@ function showLoginScreen(errorMsg = '') {
   } else {
     els.loginError.classList.add('is-hidden');
   }
-
-  if (state.mode === 'firebase') {
-    els.emailInput.focus();
-  } else if (state.mode === 'local') {
+  if (state.mode === 'firebase') els.emailInput.focus();
+  else if (state.mode === 'local') {
     els.pinInput.value = '';
     els.pinInput.focus();
   }
@@ -219,19 +260,33 @@ async function enterDashboard() {
       playNewOrderChime();
       showToast(`收到新訂單 ${order.orderNo}（${order.diningLabel}）`);
     },
-    onConnectionChange: (online, text) => {
-      setConnectionState(online, text);
-    },
-    onUnauthorized: () => {
-      showLoginScreen('登入憑證已逾時或權限不足，請重新登入');
-    }
+    onConnectionChange: (online, text) => setConnectionState(online, text),
+    onUnauthorized: () => showLoginScreen('登入憑證已逾時或權限不足，請重新登入')
   });
 
-  state.unsubscribeBoard = await subscribeDessertBoard((board) => {
-    state.board = board || { items: [], note: '', updatedAt: '' };
-    const availableCount = (state.board.items || []).filter((i) => !i.soldOut).length;
-    els.boardActiveCount.textContent = String(availableCount);
+  state.unsubscribeMenu = await subscribeStoreMenu((menu) => {
+    state.storeMenu = menu || getDefaultStoreMenu();
+    const availableCount = (state.storeMenu.items || []).filter((i) => !i.soldOut).length;
+    els.menuActiveCount.textContent = String(availableCount);
   });
+}
+
+async function handleStatusChange(order, newStatus) {
+  try {
+    const updated = await updateStaffOrderStatus(order, newStatus);
+    const idx = state.orders.findIndex((o) => o.orderNo === order.orderNo);
+    if (idx !== -1) {
+      state.orders[idx] = updated;
+      renderAll();
+    }
+    showToast(`${order.orderNo} 已更新為「${STATUS_META[newStatus]?.label || newStatus}」`);
+  } catch (err) {
+    if (err?.code === 401) {
+      showLoginScreen('登入已過期，請重新登入');
+      return;
+    }
+    showToast(err.message || '更新狀態失敗，請稍後再試');
+  }
 }
 
 async function handleMemberToggle(order) {
@@ -257,24 +312,6 @@ async function handleMemberToggle(order) {
   }
 }
 
-async function handleStatusChange(order, newStatus) {
-  try {
-    const updated = await updateStaffOrderStatus(order, newStatus);
-    const idx = state.orders.findIndex((o) => o.orderNo === order.orderNo);
-    if (idx !== -1) {
-      state.orders[idx] = updated;
-      renderAll();
-    }
-    showToast(`${order.orderNo} 已更新為「${STATUS_META[newStatus]?.label || newStatus}」`);
-  } catch (err) {
-    if (err?.code === 401) {
-      showLoginScreen('登入已過期，請重新登入');
-      return;
-    }
-    showToast(err.message || '更新狀態失敗，請稍後再試');
-  }
-}
-
 /* ==========================================================================
    渲染統計、篩選與出餐工單
    ========================================================================== */
@@ -290,9 +327,7 @@ function getCounts() {
     revenue: 0
   };
   for (const o of state.orders) {
-    if (counts[o.status] !== undefined) {
-      counts[o.status] += 1;
-    }
+    if (counts[o.status] !== undefined) counts[o.status] += 1;
     if (o.status !== 'cancelled') {
       counts.validOrders += 1;
       counts.revenue += Number(o.totals?.total || 0);
@@ -429,28 +464,363 @@ function createTicketCard(order) {
             }</button>`
           : ''
       }
+      <button type="button" class="secondary-btn ticket-sub-btn" data-edit-order>修改訂單</button>
       <button type="button" class="secondary-btn ticket-sub-btn" data-print>列印</button>
       ${canCancel ? `<button type="button" class="ticket-cancel-btn" data-cancel>取消</button>` : ''}
+      <button type="button" class="ticket-delete-btn" data-delete-order>刪除</button>
     </div>
   `;
 
-  const nextBtn = card.querySelector('[data-next]');
-  if (nextBtn) {
-    nextBtn.addEventListener('click', () => handleStatusChange(order, nextBtn.dataset.next));
-  }
+  card.querySelector('[data-next]')?.addEventListener('click', (e) => {
+    handleStatusChange(order, e.currentTarget.dataset.next);
+  });
+  card.querySelector('[data-member]')?.addEventListener('click', () => handleMemberToggle(order));
+  card.querySelector('[data-edit-order]')?.addEventListener('click', () => openEditOrderDialog(order));
+  card.querySelector('[data-cancel]')?.addEventListener('click', () => handleStatusChange(order, 'cancelled'));
+  card.querySelector('[data-delete-order]')?.addEventListener('click', () => openDeleteOrderDialog(order));
+  card.querySelector('[data-print]')?.addEventListener('click', () => printSingleTicket(order));
 
-  const memberBtn = card.querySelector('[data-member]');
-  if (memberBtn) {
-    memberBtn.addEventListener('click', () => handleMemberToggle(order));
-  }
-
-  const cancelBtn = card.querySelector('[data-cancel]');
-  if (cancelBtn) {
-    cancelBtn.addEventListener('click', () => handleStatusChange(order, 'cancelled'));
-  }
-
-  card.querySelector('[data-print]').addEventListener('click', () => printSingleTicket(order));
   return card;
+}
+
+/* ==========================================================================
+   全菜單與今日甜點白板管理視窗
+   ========================================================================== */
+
+function openMenuManagerDialog() {
+  state.draftMenuItems = (state.storeMenu.items || []).map((it) => ({
+    ...it,
+    temps: Array.isArray(it.temps) ? [...it.temps] : undefined,
+    allowAddons: Array.isArray(it.allowAddons) ? [...it.allowAddons] : undefined
+  }));
+  state.menuMgrCategory = 'all';
+  resetMenuItemForm();
+  els.dessertNoteInput.value = state.storeMenu.dessertNote || '';
+  els.menuUpdatedHint.textContent = state.storeMenu.updatedAt
+    ? `上次發布：${state.storeMenu.updatedAt}`
+    : '目前為預設菜單';
+
+  renderMenuMgrTabs();
+  renderMenuDraftUI();
+  els.menuManagerDialog.showModal();
+}
+
+function renderMenuMgrTabs() {
+  els.menuMgrTabs.innerHTML = '';
+  for (const cat of CATEGORIES) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `category-tab${state.menuMgrCategory === cat.id ? ' is-active' : ''}`;
+    btn.textContent = cat.id === 'dessert' ? '每日手作甜點（白板）' : cat.name;
+    btn.addEventListener('click', () => {
+      state.menuMgrCategory = cat.id;
+      if (cat.id !== 'all' && state.editingMenuIndex === null) {
+        els.editItemCategory.value = cat.id;
+        syncMenuItemFormSpecVisibility();
+      }
+      renderMenuMgrTabs();
+      renderMenuDraftUI();
+    });
+    els.menuMgrTabs.appendChild(btn);
+  }
+}
+
+function syncMenuItemFormSpecVisibility() {
+  const isDessert = els.editItemCategory.value === 'dessert';
+  els.drinkSpecControls.classList.toggle('is-hidden', isDessert);
+  els.dessertSpecControls.classList.toggle('is-hidden', !isDessert);
+}
+
+function resetMenuItemForm() {
+  state.editingMenuIndex = null;
+  els.menuItemForm.reset();
+  els.editItemCategory.value = state.menuMgrCategory === 'all' ? 'black' : state.menuMgrCategory;
+  els.editItemTemps.value = 'both';
+  els.editItemSugar.value = 'adjustable';
+  els.editItemAddonOat.checked = false;
+  els.editItemAddonShot.checked = false;
+  els.editItemCanHeat.checked = false;
+  els.menuItemFormHeading.textContent = '新增菜單品項';
+  els.saveMenuItemFormBtn.textContent = '＋加入菜單列表';
+  els.cancelItemEditBtn.classList.add('is-hidden');
+  syncMenuItemFormSpecVisibility();
+}
+
+function loadItemIntoForm(index) {
+  const item = state.draftMenuItems[index];
+  if (!item) return;
+  state.editingMenuIndex = index;
+  els.editItemCategory.value = item.category || 'black';
+  els.editItemName.value = item.name || '';
+  els.editItemPrice.value = String(item.price ?? 0);
+  els.editItemTag.value = item.tag || '';
+  els.editItemDesc.value = item.description || '';
+
+  if (item.category === 'dessert') {
+    els.editItemCanHeat.checked = Boolean(item.canHeat);
+  } else {
+    const temps = item.temps || ['hot', 'iced'];
+    els.editItemTemps.value = temps.length === 2 ? 'both' : temps[0] || 'both';
+    els.editItemSugar.value = item.sugarMode === 'fixed' ? 'fixed' : 'adjustable';
+    const addons = item.allowAddons || [];
+    els.editItemAddonOat.checked = addons.includes('oat-milk');
+    els.editItemAddonShot.checked = addons.includes('extra-shot');
+  }
+
+  els.menuItemFormHeading.textContent = `編輯品項：${item.name}`;
+  els.saveMenuItemFormBtn.textContent = '套用此品項修改';
+  els.cancelItemEditBtn.classList.remove('is-hidden');
+  syncMenuItemFormSpecVisibility();
+  els.editItemName.focus();
+}
+
+function renderMenuDraftUI() {
+  // 甜點快捷區塊只在「全部」或「甜點」頁籤顯示
+  const showDessertPanel = state.menuMgrCategory === 'all' || state.menuMgrCategory === 'dessert';
+  els.dessertQuickPanel.classList.toggle('is-hidden', !showDessertPanel);
+
+  // 渲染常用甜點快速按鈕
+  if (showDessertPanel) {
+    els.presetChips.innerHTML = '';
+    for (const preset of DESSERT_PRESETS) {
+      const exists = state.draftMenuItems.some(
+        (it) => it.category === 'dessert' && (it.id === preset.id || it.name === preset.name)
+      );
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `preset-chip${exists ? ' is-added' : ''}`;
+      btn.disabled = exists;
+      btn.textContent = exists ? `${preset.name}（已在白板）` : `＋ ${preset.name} $${preset.price}`;
+      btn.addEventListener('click', () => {
+        state.draftMenuItems.push({
+          ...preset,
+          category: 'dessert',
+          isDrink: false,
+          soldOut: false
+        });
+        renderMenuDraftUI();
+      });
+      els.presetChips.appendChild(btn);
+    }
+  }
+
+  // 依頁籤篩選目前品項列表（保留原始索引供編輯／刪除）
+  const indexed = state.draftMenuItems
+    .map((item, idx) => ({ item, idx }))
+    .filter(({ item }) => state.menuMgrCategory === 'all' || item.category === state.menuMgrCategory);
+
+  els.menuDraftCount.textContent = String(indexed.length);
+  els.menuDraftList.innerHTML = '';
+
+  if (indexed.length === 0) {
+    els.menuDraftList.innerHTML =
+      '<div class="whiteboard-empty"><p>此分類目前尚無品項</p><p>可由上方表單新增，或從常用甜點快速加入</p></div>';
+    return;
+  }
+
+  for (const { item, idx } of indexed) {
+    const row = document.createElement('div');
+    row.className = `board-item-row${item.soldOut ? ' is-sold-out' : ''}`;
+    row.innerHTML = `
+      <div class="board-item-info">
+        <div class="board-item-name">
+          ${escapeHtml(item.name)}${item.tag ? ` [${escapeHtml(item.tag)}]` : ''}
+        </div>
+        <div class="board-item-desc">
+          ${escapeHtml(getCategoryName(item.category))}${item.description ? `・${escapeHtml(item.description)}` : ''}
+        </div>
+      </div>
+      <div class="board-item-controls">
+        <input type="number" class="board-price-edit" value="${Number(item.price) || 0}" min="0" max="9999" aria-label="修改售價" />
+        <button type="button" class="soldout-toggle-btn${item.soldOut ? ' is-sold-out' : ''}" data-soldout>
+          ${item.soldOut ? '已售完' : '供應中'}
+        </button>
+        <button type="button" class="cart-mini-btn" data-edit>編輯</button>
+        <button type="button" class="cart-mini-btn cart-mini-btn--danger" data-del>移除</button>
+      </div>
+    `;
+
+    row.querySelector('.board-price-edit').addEventListener('change', (e) => {
+      state.draftMenuItems[idx].price = Math.max(0, Number(e.target.value) || 0);
+    });
+    row.querySelector('[data-soldout]').addEventListener('click', () => {
+      state.draftMenuItems[idx].soldOut = !state.draftMenuItems[idx].soldOut;
+      renderMenuDraftUI();
+    });
+    row.querySelector('[data-edit]').addEventListener('click', () => loadItemIntoForm(idx));
+    row.querySelector('[data-del]').addEventListener('click', () => {
+      state.draftMenuItems.splice(idx, 1);
+      if (state.editingMenuIndex === idx) resetMenuItemForm();
+      else if (state.editingMenuIndex !== null && state.editingMenuIndex > idx) {
+        state.editingMenuIndex -= 1;
+      }
+      renderMenuDraftUI();
+    });
+
+    els.menuDraftList.appendChild(row);
+  }
+}
+
+async function publishStoreMenu() {
+  els.publishMenuBtn.disabled = true;
+  els.publishMenuBtn.textContent = '發布中...';
+  try {
+    const saved = await saveStoreMenu({
+      items: state.draftMenuItems,
+      dessertNote: els.dessertNoteInput.value.trim()
+    });
+    state.storeMenu = saved;
+    const availableCount = (saved.items || []).filter((i) => !i.soldOut).length;
+    els.menuActiveCount.textContent = String(availableCount);
+    els.menuManagerDialog.close();
+    showToast(`已發布最新菜單（供應中 ${availableCount} 項）`);
+  } catch (err) {
+    if (err?.code === 401) {
+      els.menuManagerDialog.close();
+      showLoginScreen('登入已過期，請重新登入');
+      return;
+    }
+    showToast(err.message || '發布失敗，請確認 Firebase 安全規則已更新');
+  } finally {
+    els.publishMenuBtn.disabled = false;
+    els.publishMenuBtn.textContent = '儲存並發布至點餐頁';
+  }
+}
+
+/* ==========================================================================
+   員工修改訂單與刪除訂單視窗
+   ========================================================================== */
+
+function openEditOrderDialog(order) {
+  state.editingOrder = order;
+  state.draftOrderItems = (order.items || []).map((it) => {
+    const menuMatch = (state.storeMenu.items || []).find((m) => m.id === it.itemId || m.name === it.name);
+    const inferredDrink =
+      it.isDrink !== undefined ? Boolean(it.isDrink) : menuMatch ? Boolean(menuMatch.isDrink) : true;
+    const qty = Math.max(1, Number(it.qty) || 1);
+    const unitPrice =
+      it.unitPrice !== undefined ? Number(it.unitPrice) : Math.round((Number(it.lineTotal) || 0) / qty);
+    return {
+      itemId: it.itemId || '',
+      name: it.name || '',
+      isDrink: inferredDrink,
+      spec: it.spec || '',
+      note: it.note || '',
+      qty,
+      unitPrice
+    };
+  });
+
+  els.editOrderNoBadge.textContent = order.orderNo;
+  els.editOrderDiningMode.value = order.diningMode === 'takeout' ? 'takeout' : 'dine-in';
+  els.editOrderTableNo.value = order.tableNo || 'A1';
+  els.editOrderCustomerName.value = order.customerName || '';
+  els.editOrderStatus.value = order.status || 'pending';
+  els.editOrderIsMember.checked = Boolean(order.isMember);
+  els.editOrderNote.value = order.note || '';
+
+  syncEditOrderDiningFields();
+  populateEditOrderAddSelect();
+  renderEditOrderItems();
+  els.editOrderDialog.showModal();
+}
+
+function syncEditOrderDiningFields() {
+  const isTakeout = els.editOrderDiningMode.value === 'takeout';
+  els.editOrderTableWrap.classList.toggle('is-hidden', isTakeout);
+  els.editOrderCustomerWrap.classList.toggle('is-hidden', !isTakeout);
+}
+
+function populateEditOrderAddSelect() {
+  els.editOrderAddSelect.innerHTML = '';
+  const items = state.storeMenu.items || [];
+  for (const it of items) {
+    const opt = document.createElement('option');
+    opt.value = it.id;
+    opt.textContent = `${getCategoryName(it.category)}｜${it.name}（$${it.price}）`;
+    els.editOrderAddSelect.appendChild(opt);
+  }
+}
+
+function renderEditOrderItems() {
+  els.editOrderItemsList.innerHTML = '';
+  if (state.draftOrderItems.length === 0) {
+    els.editOrderItemsList.innerHTML =
+      '<div class="whiteboard-empty"><p>目前沒有品項（請從下方加點品項，或改用刪除訂單）</p></div>';
+  } else {
+    state.draftOrderItems.forEach((it, idx) => {
+      const row = document.createElement('div');
+      row.className = 'edit-order-item-row';
+      row.innerHTML = `
+        <div class="edit-order-item-head">
+          <span class="edit-order-item-name">${escapeHtml(it.name)}</span>
+          <div class="board-item-controls">
+            <div class="qty-stepper">
+              <button type="button" class="qty-btn" data-minus aria-label="減少數量">－</button>
+              <span class="qty-value">${it.qty}</span>
+              <button type="button" class="qty-btn" data-plus aria-label="增加數量">＋</button>
+            </div>
+            <input type="number" class="board-price-edit" data-price value="${it.unitPrice}" min="0" max="9999" aria-label="單價" />
+            <button type="button" class="cart-mini-btn cart-mini-btn--danger" data-remove>移除</button>
+          </div>
+        </div>
+        <div class="edit-order-item-inputs">
+          <input type="text" class="text-control" data-spec value="${escapeHtml(it.spec)}" placeholder="規格（例：冰飲・少冰・微糖）" maxlength="80" />
+          <input type="text" class="text-control" data-note value="${escapeHtml(it.note)}" placeholder="單品備註（選填）" maxlength="60" />
+        </div>
+      `;
+
+      row.querySelector('[data-minus]').addEventListener('click', () => {
+        if (state.draftOrderItems[idx].qty > 1) {
+          state.draftOrderItems[idx].qty -= 1;
+          renderEditOrderItems();
+        }
+      });
+      row.querySelector('[data-plus]').addEventListener('click', () => {
+        if (state.draftOrderItems[idx].qty < 50) {
+          state.draftOrderItems[idx].qty += 1;
+          renderEditOrderItems();
+        }
+      });
+      row.querySelector('[data-price]').addEventListener('input', (e) => {
+        state.draftOrderItems[idx].unitPrice = Math.max(0, Number(e.target.value) || 0);
+        renderEditOrderTotalsPreview();
+      });
+      row.querySelector('[data-spec]').addEventListener('input', (e) => {
+        state.draftOrderItems[idx].spec = e.target.value;
+      });
+      row.querySelector('[data-note]').addEventListener('input', (e) => {
+        state.draftOrderItems[idx].note = e.target.value;
+      });
+      row.querySelector('[data-remove]').addEventListener('click', () => {
+        state.draftOrderItems.splice(idx, 1);
+        renderEditOrderItems();
+      });
+
+      els.editOrderItemsList.appendChild(row);
+    });
+  }
+  renderEditOrderTotalsPreview();
+}
+
+function renderEditOrderTotalsPreview() {
+  const diningMode = els.editOrderDiningMode.value;
+  const isMember = els.editOrderIsMember.checked;
+  const totals = recalculateOrderTotals(state.draftOrderItems, diningMode, isMember);
+
+  els.editOrderTotalsPreview.innerHTML = `
+    <div class="summary-row"><span>原價小計（共 ${totals.totalQty} 件）</span><span class="price-num">${formatPrice(totals.subtotal)}</span></div>
+    ${totals.takeoutDiscount > 0 ? `<div class="summary-row summary-discount"><span>外帶飲品折抵</span><span class="price-num">-${formatPrice(totals.takeoutDiscount)}</span></div>` : ''}
+    ${totals.memberDiscount > 0 ? `<div class="summary-row summary-discount"><span>來發會員優惠</span><span class="price-num">-${formatPrice(totals.memberDiscount)}</span></div>` : ''}
+    <div class="summary-divider"></div>
+    <div class="summary-row summary-total"><span>修改後應收總計</span><span class="price-num">${formatPrice(totals.total)}</span></div>
+  `;
+}
+
+function openDeleteOrderDialog(order) {
+  state.deletingOrder = order;
+  els.deleteOrderSummary.textContent = `即將刪除訂單 ${order.orderNo}（${order.diningLabel}，共 ${order.totals.totalQty} 件，應收 ${formatPrice(order.totals.total)}）。`;
+  els.deleteOrderDialog.showModal();
 }
 
 function printSingleTicket(order) {
@@ -514,116 +884,23 @@ function configureLoginFormUI() {
     els.emailInput.required = false;
     els.passwordInput.required = false;
     els.pinInput.required = true;
-    els.loginHint.textContent = '目前為本機伺服器模式・預設密碼 8888（填入 firebase-config.js 後自動切換雲端模式）';
+    els.loginHint.textContent = '目前為本機伺服器模式・預設密碼 8888';
   } else {
     els.cloudLoginFields.classList.add('is-hidden');
     els.localLoginFields.classList.add('is-hidden');
     els.loginSubmitBtn.disabled = true;
-    els.loginError.textContent = '尚未填入 Firebase 設定：請依 DEPLOY_GITHUB_FIREBASE.md 步驟更新 firebase-config.js';
+    els.loginError.textContent = '尚未填入 Firebase 設定：請更新 firebase-config.js';
     els.loginError.classList.remove('is-hidden');
   }
 }
 
-/* ==========================================================================
-   今日甜點小白板管理視窗
-   ========================================================================== */
-
-function openBoardDialog() {
-  state.draftBoardItems = (state.board.items || []).map((it) => ({ ...it }));
-  els.boardNoteInput.value = state.board.note || '';
-  els.boardUpdatedHint.textContent = state.board.updatedAt
-    ? `上次發布：${state.board.updatedAt}`
-    : '今日尚未發布';
-  renderBoardDraft();
-  els.boardDialog.showModal();
-}
-
-function renderBoardDraft() {
-  // 渲染常用甜點快速按鈕
-  els.presetChips.innerHTML = '';
-  for (const preset of DESSERT_PRESETS) {
-    const exists = state.draftBoardItems.some((it) => it.id === preset.id || it.name === preset.name);
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = `preset-chip${exists ? ' is-added' : ''}`;
-    btn.disabled = exists;
-    btn.textContent = exists ? `${preset.name}（已加入）` : `＋ ${preset.name} $${preset.price}`;
-    btn.addEventListener('click', () => {
-      state.draftBoardItems.push({ ...preset, soldOut: false });
-      renderBoardDraft();
-    });
-    els.presetChips.appendChild(btn);
-  }
-
-  // 渲染白板目前項目
-  els.boardDraftCount.textContent = String(state.draftBoardItems.length);
-  els.boardItemsList.innerHTML = '';
-
-  if (state.draftBoardItems.length === 0) {
-    els.boardItemsList.innerHTML =
-      '<div class="whiteboard-empty"><p>目前今日白板尚未加入任何甜點</p><p>可點擊上方常用甜點，或自行新增當日限定口味</p></div>';
-    return;
-  }
-
-  state.draftBoardItems.forEach((item, idx) => {
-    const row = document.createElement('div');
-    row.className = `board-item-row${item.soldOut ? ' is-sold-out' : ''}`;
-    row.innerHTML = `
-      <div class="board-item-info">
-        <div class="board-item-name">
-          ${escapeHtml(item.name)}${item.tag ? ` [${escapeHtml(item.tag)}]` : ''}${item.canHeat ? '・可加熱' : ''}
-        </div>
-        ${item.description ? `<div class="board-item-desc">${escapeHtml(item.description)}</div>` : ''}
-      </div>
-      <div class="board-item-controls">
-        <input type="number" class="board-price-edit" value="${Number(item.price) || 0}" min="0" max="9999" aria-label="修改售價" />
-        <button type="button" class="soldout-toggle-btn${item.soldOut ? ' is-sold-out' : ''}" data-soldout>
-          ${item.soldOut ? '已售完' : '供應中'}
-        </button>
-        <button type="button" class="cart-mini-btn cart-mini-btn--danger" data-del>移除</button>
-      </div>
-    `;
-
-    row.querySelector('.board-price-edit').addEventListener('change', (e) => {
-      state.draftBoardItems[idx].price = Math.max(0, Number(e.target.value) || 0);
-    });
-    row.querySelector('[data-soldout]').addEventListener('click', () => {
-      state.draftBoardItems[idx].soldOut = !state.draftBoardItems[idx].soldOut;
-      renderBoardDraft();
-    });
-    row.querySelector('[data-del]').addEventListener('click', () => {
-      state.draftBoardItems.splice(idx, 1);
-      renderBoardDraft();
-    });
-
-    els.boardItemsList.appendChild(row);
+function bindDialogClose(dialog) {
+  dialog.addEventListener('click', (e) => {
+    if (e.target === dialog) dialog.close();
   });
-}
-
-async function publishBoard() {
-  els.publishBoardBtn.disabled = true;
-  els.publishBoardBtn.textContent = '發布中...';
-  try {
-    const saved = await saveDessertBoard({
-      items: state.draftBoardItems,
-      note: els.boardNoteInput.value.trim()
-    });
-    state.board = saved;
-    const availableCount = (saved.items || []).filter((i) => !i.soldOut).length;
-    els.boardActiveCount.textContent = String(availableCount);
-    els.boardDialog.close();
-    showToast(`已發布今日甜點白板（供應中 ${availableCount} 項）`);
-  } catch (err) {
-    if (err?.code === 401) {
-      els.boardDialog.close();
-      showLoginScreen('登入已過期，請重新登入');
-      return;
-    }
-    showToast(err.message || '發布失敗，請確認 Firebase 安全規則已更新');
-  } finally {
-    els.publishBoardBtn.disabled = false;
-    els.publishBoardBtn.textContent = '儲存並發布至點餐頁';
-  }
+  dialog.querySelectorAll('[data-close-dialog]').forEach((btn) => {
+    btn.addEventListener('click', () => dialog.close());
+  });
 }
 
 /* ==========================================================================
@@ -631,56 +908,13 @@ async function publishBoard() {
    ========================================================================== */
 
 function initEvents() {
-  els.openBoardBtn.addEventListener('click', openBoardDialog);
-
-  els.loadAllPresetsBtn.addEventListener('click', () => {
-    for (const preset of DESSERT_PRESETS) {
-      if (!state.draftBoardItems.some((it) => it.id === preset.id || it.name === preset.name)) {
-        state.draftBoardItems.push({ ...preset, soldOut: false });
-      }
-    }
-    renderBoardDraft();
-  });
-
-  els.clearBoardDraftBtn.addEventListener('click', () => {
-    state.draftBoardItems = [];
-    renderBoardDraft();
-  });
-
-  els.addCustomDessertForm.addEventListener('submit', (e) => {
-    e.preventDefault();
-    const name = els.newDessertName.value.trim();
-    const price = Math.max(0, Number(els.newDessertPrice.value) || 0);
-    if (!name) return;
-    state.draftBoardItems.push({
-      id: `wb-${Date.now()}`,
-      name,
-      price,
-      tag: els.newDessertTag.value.trim(),
-      description: els.newDessertDesc.value.trim(),
-      canHeat: els.newDessertCanHeat.checked,
-      soldOut: false
-    });
-    els.addCustomDessertForm.reset();
-    renderBoardDraft();
-    els.newDessertName.focus();
-  });
-
-  els.publishBoardBtn.addEventListener('click', publishBoard);
-
-  els.boardDialog.addEventListener('click', (e) => {
-    if (e.target === els.boardDialog) els.boardDialog.close();
-  });
-  els.boardDialog.querySelectorAll('[data-close-dialog]').forEach((btn) => {
-    btn.addEventListener('click', () => els.boardDialog.close());
-  });
+  // 登入
   els.loginForm.addEventListener('submit', async (e) => {
     e.preventDefault();
     unlockAudio();
     els.loginError.classList.add('is-hidden');
     els.loginSubmitBtn.disabled = true;
     els.loginSubmitBtn.textContent = '驗證登入中...';
-
     try {
       await loginStaff({
         email: els.emailInput.value,
@@ -697,6 +931,7 @@ function initEvents() {
     }
   });
 
+  // 狀態頁籤
   els.statusTabs.querySelectorAll('.category-tab').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.filter = btn.dataset.filter;
@@ -709,6 +944,7 @@ function initEvents() {
     });
   });
 
+  // 提示音、同步、登出
   els.soundToggleBtn.addEventListener('click', () => {
     state.soundEnabled = !state.soundEnabled;
     els.soundToggleBtn.textContent = `提示音：${state.soundEnabled ? '開啟' : '靜音'}`;
@@ -735,6 +971,179 @@ function initEvents() {
     await logoutStaff();
     showLoginScreen();
   });
+
+  // ===== 全菜單與甜點白板管理 =====
+  els.openMenuManagerBtn.addEventListener('click', openMenuManagerDialog);
+  els.editItemCategory.addEventListener('change', syncMenuItemFormSpecVisibility);
+  els.cancelItemEditBtn.addEventListener('click', resetMenuItemForm);
+
+  els.loadAllDessertPresetsBtn.addEventListener('click', () => {
+    for (const preset of DESSERT_PRESETS) {
+      if (
+        !state.draftMenuItems.some(
+          (it) => it.category === 'dessert' && (it.id === preset.id || it.name === preset.name)
+        )
+      ) {
+        state.draftMenuItems.push({ ...preset, category: 'dessert', isDrink: false, soldOut: false });
+      }
+    }
+    renderMenuDraftUI();
+  });
+
+  els.resetDefaultDrinksBtn.addEventListener('click', () => {
+    const existingDesserts = state.draftMenuItems.filter((it) => it.category === 'dessert');
+    state.draftMenuItems = [...getDefaultStoreMenu().items, ...existingDesserts];
+    resetMenuItemForm();
+    renderMenuDraftUI();
+    showToast('已還原預設飲品清單（記得按「儲存並發布」生效）');
+  });
+
+  els.menuItemForm.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const category = els.editItemCategory.value;
+    const isDrink = category !== 'dessert';
+    const name = els.editItemName.value.trim();
+    const price = Math.max(0, Number(els.editItemPrice.value) || 0);
+    if (!name) return;
+
+    const existing =
+      state.editingMenuIndex !== null ? state.draftMenuItems[state.editingMenuIndex] : null;
+
+    const itemObj = {
+      id: existing?.id || `item-${Date.now()}`,
+      category,
+      name,
+      price,
+      isDrink,
+      tag: els.editItemTag.value.trim(),
+      description: els.editItemDesc.value.trim(),
+      soldOut: Boolean(existing?.soldOut)
+    };
+
+    if (isDrink) {
+      const tVal = els.editItemTemps.value;
+      const temps = tVal === 'both' ? ['hot', 'iced'] : [tVal];
+      const addons = [];
+      if (els.editItemAddonOat.checked) addons.push('oat-milk');
+      if (els.editItemAddonShot.checked) addons.push('extra-shot');
+      Object.assign(itemObj, {
+        temps,
+        defaultTemp: temps.includes(existing?.defaultTemp) ? existing.defaultTemp : temps[0],
+        iceAdjustable: existing?.iceAdjustable !== false,
+        fixedIceLabel: existing?.fixedIceLabel || '',
+        sugarMode: els.editItemSugar.value === 'fixed' ? 'fixed' : 'adjustable',
+        defaultSugar: existing?.defaultSugar || '無糖',
+        fixedSugarLabel: existing?.fixedSugarLabel || '甜度固定',
+        allowAddons: addons
+      });
+    } else {
+      itemObj.canHeat = els.editItemCanHeat.checked;
+      itemObj.defaultHeat = itemObj.canHeat ? '微烤加熱' : '';
+    }
+
+    if (state.editingMenuIndex !== null) {
+      state.draftMenuItems[state.editingMenuIndex] = itemObj;
+      showToast(`已更新「${name}」（按下方發布生效）`);
+    } else {
+      state.draftMenuItems.push(itemObj);
+      showToast(`已加入「${name}」（按下方發布生效）`);
+    }
+
+    resetMenuItemForm();
+    renderMenuDraftUI();
+  });
+
+  els.publishMenuBtn.addEventListener('click', publishStoreMenu);
+
+  // ===== 修改訂單 =====
+  els.editOrderDiningMode.addEventListener('change', () => {
+    syncEditOrderDiningFields();
+    renderEditOrderTotalsPreview();
+  });
+  els.editOrderIsMember.addEventListener('change', renderEditOrderTotalsPreview);
+
+  els.editOrderAddBtn.addEventListener('click', () => {
+    const selectedId = els.editOrderAddSelect.value;
+    const item = (state.storeMenu.items || []).find((m) => m.id === selectedId);
+    if (!item) return;
+    state.draftOrderItems.push({
+      itemId: item.id,
+      name: item.name,
+      isDrink: Boolean(item.isDrink),
+      spec: item.isDrink ? (item.temps?.[0] === 'hot' ? '熱飲' : '冰飲・少冰') : (item.canHeat ? '微烤加熱' : ''),
+      note: '',
+      qty: 1,
+      unitPrice: Number(item.price) || 0
+    });
+    renderEditOrderItems();
+  });
+
+  els.editOrderForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!state.editingOrder) return;
+    if (state.draftOrderItems.length === 0) {
+      showToast('訂單至少須保留一項餐點，若要整筆移除請使用刪除訂單');
+      return;
+    }
+
+    els.saveEditOrderBtn.disabled = true;
+    els.saveEditOrderBtn.textContent = '儲存中...';
+    try {
+      const updated = await updateStaffOrder(state.editingOrder, {
+        diningMode: els.editOrderDiningMode.value,
+        tableNo: els.editOrderTableNo.value.trim() || 'A1',
+        customerName: els.editOrderCustomerName.value.trim(),
+        status: els.editOrderStatus.value,
+        isMember: els.editOrderIsMember.checked,
+        note: els.editOrderNote.value.trim(),
+        items: state.draftOrderItems
+      });
+      const idx = state.orders.findIndex((o) => o.orderNo === updated.orderNo);
+      if (idx !== -1) state.orders[idx] = updated;
+      renderAll();
+      els.editOrderDialog.close();
+      showToast(`已更新訂單 ${updated.orderNo}`);
+    } catch (err) {
+      if (err?.code === 401) {
+        els.editOrderDialog.close();
+        showLoginScreen('登入已過期，請重新登入');
+        return;
+      }
+      showToast(err.message || '儲存修改失敗，請確認 Firebase 安全規則已更新');
+    } finally {
+      els.saveEditOrderBtn.disabled = false;
+      els.saveEditOrderBtn.textContent = '儲存訂單修改';
+    }
+  });
+
+  // ===== 刪除訂單 =====
+  els.confirmDeleteOrderBtn.addEventListener('click', async () => {
+    if (!state.deletingOrder) return;
+    const target = state.deletingOrder;
+    els.confirmDeleteOrderBtn.disabled = true;
+    els.confirmDeleteOrderBtn.textContent = '刪除中...';
+    try {
+      await deleteStaffOrder(target);
+      state.orders = state.orders.filter((o) => o.orderNo !== target.orderNo);
+      renderAll();
+      els.deleteOrderDialog.close();
+      showToast(`已永久刪除訂單 ${target.orderNo}`);
+    } catch (err) {
+      if (err?.code === 401) {
+        els.deleteOrderDialog.close();
+        showLoginScreen('登入已過期，請重新登入');
+        return;
+      }
+      showToast(err.message || '刪除失敗，請確認 Firebase 安全規則已允許員工刪除');
+    } finally {
+      els.confirmDeleteOrderBtn.disabled = false;
+      els.confirmDeleteOrderBtn.textContent = '確認永久刪除';
+    }
+  });
+
+  bindDialogClose(els.menuManagerDialog);
+  bindDialogClose(els.editOrderDialog);
+  bindDialogClose(els.deleteOrderDialog);
 }
 
 async function init() {

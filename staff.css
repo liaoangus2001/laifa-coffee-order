@@ -658,6 +658,115 @@
   justify-content: flex-end;
 }
 
+/* 全菜單管理與修改訂單表單 */
+.category-select {
+  flex: 0 1 160px;
+}
+
+.drink-spec-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.menu-mgr-tabs {
+  padding-bottom: 4px;
+}
+
+.edit-order-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.edit-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.edit-member-check {
+  padding: 8px 12px;
+  border: 1px solid var(--border-base);
+  border-radius: var(--radius-sm);
+  background: var(--bg-page);
+  color: var(--ink-primary);
+}
+
+.edit-order-items {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.edit-order-item-row {
+  border: 1px solid var(--border-base);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  background: var(--bg-page);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.edit-order-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.edit-order-item-name {
+  font-weight: 700;
+  font-size: 0.98rem;
+}
+
+.edit-order-item-inputs {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.edit-order-item-inputs input {
+  flex: 1 1 130px;
+  min-width: 0;
+  height: 32px;
+}
+
+.add-to-order-bar {
+  padding: 10px 12px;
+  border: 1px dashed var(--border-base);
+  border-radius: var(--radius-sm);
+  background: var(--bg-page);
+}
+
+.edit-order-totals-preview {
+  padding: 10px 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ticket-delete-btn {
+  border: 1px solid #e6c3c3;
+  background: #fdf6f6;
+  color: var(--accent-seal);
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  font-size: 0.86rem;
+}
+
+.ticket-delete-btn:hover {
+  background: var(--accent-seal);
+  border-color: var(--accent-seal);
+  color: var(--bg-surface);
+}
+
 /* ==========================================================================
    單張工作單列印樣式
    ========================================================================== */
@@ -687,10 +796,51 @@
 
 @media (max-width: 680px) {
   .staff-workspace {
-    padding: 16px;
+    padding: 14px 12px calc(36px + env(safe-area-inset-bottom));
+  }
+
+  .staff-header-controls {
+    width: 100%;
+    gap: 8px;
+  }
+
+  .staff-header-controls .ghost-btn,
+  .staff-header-controls .conn-indicator {
+    flex: 1 1 auto;
+    justify-content: center;
+    font-size: 0.86rem;
+    padding: 0 8px;
+  }
+
+  .staff-stats-bar {
+    gap: 10px 16px;
   }
 
   .orders-grid {
     grid-template-columns: 1fr;
+  }
+
+  .edit-order-meta-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .category-select,
+  .price-input,
+  .tag-input {
+    width: 100% !important;
+    flex: 1 1 120px !important;
+  }
+
+  .board-item-controls {
+    width: 100%;
+    justify-content: flex-end;
+  }
+
+  .ticket-actions {
+    gap: 6px;
+  }
+
+  .ticket-main-btn {
+    flex: 1 1 100%;
   }
 }

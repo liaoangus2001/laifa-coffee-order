@@ -1,11 +1,11 @@
 /**
- * 統一訂單資料服務層（自動支援兩種執行模式）
- * 1. Firebase 雲端模式（GitHub Pages 免費架設首選）：使用 Firebase Auth + Firestore 即時推播
- * 2. 本機伺服器模式（未填寫 firebase-config.js 且於 localhost 執行時）：使用 server.py + SQLite + SSE
+ * 統一訂單與全菜單資料服務層（自動支援兩種執行模式）
+ * 1. Firebase 雲端模式（GitHub Pages 免費架設首選）：Firebase Auth + Firestore 即時推播
+ * 2. 本機伺服器模式（未填寫 firebase-config.js 且於 localhost 執行時）：server.py + SQLite + SSE
  */
 
 import { firebaseConfig, isFirebaseConfigured } from './firebase-config.js';
-import { MEMBER_ITEM_DISCOUNT } from './menu-data.js';
+import { MENU_ITEMS, MEMBER_ITEM_DISCOUNT, TAKEOUT_DRINK_DISCOUNT } from './menu-data.js';
 
 const FIREBASE_VERSION = '11.6.0';
 const LOCAL_STAFF_TOKEN_KEY = 'laifa_staff_token_v1';
@@ -19,6 +19,14 @@ export function getBackendMode() {
     return 'local';
   }
   return 'unconfigured';
+}
+
+export function getDefaultStoreMenu() {
+  return {
+    items: MENU_ITEMS.map((it) => ({ ...it, soldOut: Boolean(it.soldOut) })),
+    dessertNote: '',
+    updatedAt: ''
+  };
 }
 
 async function getFirebase() {
@@ -65,8 +73,204 @@ function isStaffUser(user) {
   return user.providerData?.some((p) => p.providerId === 'password') || Boolean(user.email);
 }
 
+function normalizeStoreMenuDoc(raw) {
+  if (!raw || !Array.isArray(raw.items)) {
+    return getDefaultStoreMenu();
+  }
+  return {
+    items: raw.items.map((it) => {
+      const isDrink = it.category !== 'dessert';
+      return {
+        ...it,
+        isDrink,
+        price: Number(it.price) || 0,
+        soldOut: Boolean(it.soldOut),
+        temps: isDrink ? (Array.isArray(it.temps) && it.temps.length ? it.temps : ['hot', 'iced']) : undefined,
+        defaultTemp: isDrink ? (it.defaultTemp || (it.temps?.[0] || 'iced')) : undefined,
+        iceAdjustable: isDrink ? (it.iceAdjustable !== false) : undefined,
+        sugarMode: isDrink ? (it.sugarMode === 'fixed' ? 'fixed' : 'adjustable') : undefined,
+        defaultSugar: isDrink ? (it.defaultSugar || '無糖') : undefined,
+        fixedSugarLabel: isDrink ? (it.fixedSugarLabel || '甜度固定') : undefined,
+        allowAddons: isDrink ? (Array.isArray(it.allowAddons) ? it.allowAddons : []) : undefined,
+        canHeat: !isDrink ? Boolean(it.canHeat) : undefined,
+        defaultHeat: !isDrink && it.canHeat ? '微烤加熱' : ''
+      };
+    }),
+    dessertNote: raw.dessertNote || '',
+    updatedAt: raw.updatedAt || ''
+  };
+}
+
+export function recalculateOrderTotals(items, diningMode, isMember) {
+  let subtotal = 0;
+  let totalQty = 0;
+  let drinkQty = 0;
+  for (const it of items) {
+    const qty = Math.max(1, Number(it.qty) || 1);
+    const unitPrice = Math.max(0, Number(it.unitPrice) || 0);
+    subtotal += unitPrice * qty;
+    totalQty += qty;
+    if (it.isDrink !== false) {
+      drinkQty += qty;
+    }
+  }
+  const takeoutDiscount = diningMode === 'takeout' ? drinkQty * TAKEOUT_DRINK_DISCOUNT : 0;
+  const memberDiscount = isMember ? totalQty * MEMBER_ITEM_DISCOUNT : 0;
+  const total = Math.max(0, subtotal - takeoutDiscount - memberDiscount);
+  return { subtotal, takeoutDiscount, memberDiscount, total, totalQty, drinkQty };
+}
+
 /* ==========================================================================
-   顧客端 API
+   全門市菜單與今日甜點白板 API（顧客即時讀取、員工自由編輯）
+   ========================================================================== */
+
+export async function fetchStoreMenu() {
+  const mode = getBackendMode();
+  if (mode === 'local') {
+    try {
+      const res = await fetch('/api/menu');
+      if (res.ok) return normalizeStoreMenuDoc(await res.json());
+    } catch {
+      // 降級預設菜單
+    }
+    return getDefaultStoreMenu();
+  }
+
+  if (mode === 'firebase') {
+    try {
+      const { db, fsMod } = await getFirebase();
+      const snap = await fsMod.getDoc(fsMod.doc(db, 'settings', 'storeMenu'));
+      if (snap.exists()) {
+        return normalizeStoreMenuDoc(snap.data());
+      }
+      // 向下相容舊版 dessertBoard 文件
+      const legacyBoard = await fsMod.getDoc(fsMod.doc(db, 'settings', 'dessertBoard'));
+      if (legacyBoard.exists()) {
+        const b = legacyBoard.data();
+        const desserts = (b.items || []).map((it) => ({
+          ...it,
+          category: 'dessert',
+          isDrink: false
+        }));
+        return normalizeStoreMenuDoc({
+          items: [...getDefaultStoreMenu().items, ...desserts],
+          dessertNote: b.note || '',
+          updatedAt: b.updatedAt || ''
+        });
+      }
+    } catch {
+      // 降級預設菜單
+    }
+  }
+  return getDefaultStoreMenu();
+}
+
+export async function subscribeStoreMenu(onMenuChange) {
+  const mode = getBackendMode();
+  if (mode === 'firebase') {
+    try {
+      const { db, fsMod } = await getFirebase();
+      return fsMod.onSnapshot(
+        fsMod.doc(db, 'settings', 'storeMenu'),
+        async (snap) => {
+          if (snap.exists()) {
+            onMenuChange(normalizeStoreMenuDoc(snap.data()));
+          } else {
+            const fallback = await fetchStoreMenu();
+            onMenuChange(fallback);
+          }
+        },
+        () => {
+          onMenuChange(getDefaultStoreMenu());
+        }
+      );
+    } catch {
+      onMenuChange(getDefaultStoreMenu());
+      return () => {};
+    }
+  }
+
+  if (mode === 'local') {
+    const sync = async () => {
+      onMenuChange(await fetchStoreMenu());
+    };
+    await sync();
+    const timer = setInterval(sync, 6000);
+    return () => clearInterval(timer);
+  }
+
+  onMenuChange(getDefaultStoreMenu());
+  return () => {};
+}
+
+export async function saveStoreMenu(menuPayload) {
+  const mode = getBackendMode();
+  const updatedAt = formatDateTime(new Date()).slice(0, 16);
+  const cleanPayload = {
+    items: (menuPayload.items || []).map((it, idx) => {
+      const category = it.category || 'black';
+      const isDrink = category !== 'dessert';
+      const base = {
+        id: it.id || `item-${Date.now()}-${idx}`,
+        category,
+        name: String(it.name || '').trim(),
+        price: Math.max(0, Number(it.price) || 0),
+        isDrink,
+        tag: String(it.tag || '').trim(),
+        description: String(it.description || '').trim(),
+        soldOut: Boolean(it.soldOut)
+      };
+      if (isDrink) {
+        const temps = Array.isArray(it.temps) && it.temps.length ? it.temps : ['hot', 'iced'];
+        return {
+          ...base,
+          temps,
+          defaultTemp: temps.includes(it.defaultTemp) ? it.defaultTemp : temps[0],
+          iceAdjustable: it.iceAdjustable !== false,
+          fixedIceLabel: String(it.fixedIceLabel || ''),
+          sugarMode: it.sugarMode === 'fixed' ? 'fixed' : 'adjustable',
+          defaultSugar: String(it.defaultSugar || '無糖'),
+          fixedSugarLabel: String(it.fixedSugarLabel || '甜度固定'),
+          allowAddons: Array.isArray(it.allowAddons) ? it.allowAddons : []
+        };
+      }
+      return {
+        ...base,
+        canHeat: Boolean(it.canHeat),
+        defaultHeat: it.canHeat ? '微烤加熱' : ''
+      };
+    }),
+    dessertNote: String(menuPayload.dessertNote || '').trim(),
+    updatedAt
+  };
+
+  if (mode === 'local') {
+    const token = sessionStorage.getItem(LOCAL_STAFF_TOKEN_KEY) || '';
+    const res = await fetch('/api/staff/menu', {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`
+      },
+      body: JSON.stringify(cleanPayload)
+    });
+    if (res.status === 401) {
+      const err = new Error('UNAUTHORIZED');
+      err.code = 401;
+      throw err;
+    }
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || '儲存菜單失敗');
+    return normalizeStoreMenuDoc(data);
+  }
+
+  const { db, fsMod } = await getFirebase();
+  await fsMod.setDoc(fsMod.doc(db, 'settings', 'storeMenu'), cleanPayload);
+  return normalizeStoreMenuDoc(cleanPayload);
+}
+
+/* ==========================================================================
+   顧客端下單與查詢 API
    ========================================================================== */
 
 export async function placeCustomerOrder(payload) {
@@ -88,7 +292,6 @@ export async function placeCustomerOrder(payload) {
     return data;
   }
 
-  // Firebase Firestore 雲端模式
   const { auth, db, authMod, fsMod } = await getFirebase();
   if (!auth.currentUser) {
     await authMod.signInAnonymously(auth);
@@ -107,6 +310,8 @@ export async function placeCustomerOrder(payload) {
     const nextSeq = snap.exists() ? Number(snap.data().seq || 0) + 1 : 1;
     const orderNo = `LF-${String(nextSeq).padStart(3, '0')}`;
 
+    const totals = recalculateOrderTotals(payload.items, payload.diningMode, false);
+
     const orderDoc = {
       orderNo,
       customerUid: uid,
@@ -119,15 +324,10 @@ export async function placeCustomerOrder(payload) {
       tableNo: payload.tableNo || '',
       customerName: payload.customerName || '',
       diningLabel: payload.diningLabel,
-      // 會員由員工端認定，顧客送單時強制為 false
       isMember: false,
       note: payload.note || '',
       items: payload.items,
-      totals: {
-        ...payload.totals,
-        memberDiscount: 0,
-        total: Math.max(0, (payload.totals?.subtotal || 0) - (payload.totals?.takeoutDiscount || 0))
-      }
+      totals
     };
 
     tx.set(counterRef, { seq: nextSeq });
@@ -146,6 +346,7 @@ export async function fetchCustomerOrderSnapshot(order) {
       const res = await fetch(
         `/api/orders/${encodeURIComponent(order.orderNo)}/status?token=${encodeURIComponent(order.receiptToken)}`
       );
+      if (res.status === 404) return { deleted: true };
       if (!res.ok) return null;
       return await res.json();
     } catch {
@@ -160,9 +361,8 @@ export async function fetchCustomerOrderSnapshot(order) {
         await authMod.signInAnonymously(auth);
       }
       const snap = await fsMod.getDoc(fsMod.doc(db, 'orders', order.docId));
-      if (snap.exists()) {
-        return { docId: snap.id, ...snap.data() };
-      }
+      if (!snap.exists()) return { deleted: true };
+      return { docId: snap.id, ...snap.data() };
     } catch {
       return null;
     }
@@ -183,6 +383,8 @@ export async function subscribeCustomerOrderStatus(order, onOrderUpdate) {
         (snap) => {
           if (snap.exists()) {
             onOrderUpdate({ docId: snap.id, ...snap.data() });
+          } else {
+            onOrderUpdate({ deleted: true });
           }
         },
         () => {}
@@ -192,136 +394,15 @@ export async function subscribeCustomerOrderStatus(order, onOrderUpdate) {
     }
   }
 
-  // 本機模式以定時輪詢更新
   const timer = setInterval(async () => {
     const latest = await fetchCustomerOrderSnapshot(order);
-    if (latest) {
-      onOrderUpdate(latest);
-    }
+    if (latest) onOrderUpdate(latest);
   }, 4000);
   return () => clearInterval(timer);
 }
 
 /* ==========================================================================
-   今日甜點小白板 API（顧客讀取、員工發布）
-   ========================================================================== */
-
-export async function fetchDessertBoard() {
-  const mode = getBackendMode();
-  if (mode === 'local') {
-    try {
-      const res = await fetch('/api/board');
-      if (res.ok) return await res.json();
-    } catch {
-      // 忽略連線失敗
-    }
-    return { items: [], note: '', updatedAt: '' };
-  }
-
-  if (mode === 'firebase') {
-    try {
-      const { db, fsMod } = await getFirebase();
-      const snap = await fsMod.getDoc(fsMod.doc(db, 'settings', 'dessertBoard'));
-      if (snap.exists()) {
-        const d = snap.data();
-        return {
-          items: Array.isArray(d.items) ? d.items : [],
-          note: d.note || '',
-          updatedAt: d.updatedAt || ''
-        };
-      }
-    } catch {
-      // 忽略尚未建立白板或離線
-    }
-  }
-  return { items: [], note: '', updatedAt: '' };
-}
-
-export async function subscribeDessertBoard(onBoardChange) {
-  const mode = getBackendMode();
-  if (mode === 'firebase') {
-    try {
-      const { db, fsMod } = await getFirebase();
-      return fsMod.onSnapshot(
-        fsMod.doc(db, 'settings', 'dessertBoard'),
-        (snap) => {
-          if (snap.exists()) {
-            const d = snap.data();
-            onBoardChange({
-              items: Array.isArray(d.items) ? d.items : [],
-              note: d.note || '',
-              updatedAt: d.updatedAt || ''
-            });
-          } else {
-            onBoardChange({ items: [], note: '', updatedAt: '' });
-          }
-        },
-        () => {
-          onBoardChange({ items: [], note: '', updatedAt: '' });
-        }
-      );
-    } catch {
-      return () => {};
-    }
-  }
-
-  if (mode === 'local') {
-    const sync = async () => {
-      const board = await fetchDessertBoard();
-      onBoardChange(board);
-    };
-    await sync();
-    const timer = setInterval(sync, 6000);
-    return () => clearInterval(timer);
-  }
-
-  return () => {};
-}
-
-export async function saveDessertBoard(board) {
-  const mode = getBackendMode();
-  const updatedAt = formatDateTime(new Date()).slice(0, 16);
-  const cleanPayload = {
-    items: (board.items || []).map((it, idx) => ({
-      id: it.id || `wb-${Date.now()}-${idx}`,
-      name: String(it.name || '').trim(),
-      price: Math.max(0, Number(it.price) || 0),
-      tag: String(it.tag || '').trim(),
-      description: String(it.description || '').trim(),
-      canHeat: Boolean(it.canHeat),
-      soldOut: Boolean(it.soldOut)
-    })),
-    note: String(board.note || '').trim(),
-    updatedAt
-  };
-
-  if (mode === 'local') {
-    const token = sessionStorage.getItem(LOCAL_STAFF_TOKEN_KEY) || '';
-    const res = await fetch('/api/staff/board', {
-      method: 'PUT',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`
-      },
-      body: JSON.stringify(cleanPayload)
-    });
-    if (res.status === 401) {
-      const err = new Error('UNAUTHORIZED');
-      err.code = 401;
-      throw err;
-    }
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || '儲存甜點白板失敗');
-    return data;
-  }
-
-  const { db, fsMod } = await getFirebase();
-  await fsMod.setDoc(fsMod.doc(db, 'settings', 'dessertBoard'), cleanPayload);
-  return cleanPayload;
-}
-
-/* ==========================================================================
-   員工端 API
+   員工端登入、訂單查詢、修改與刪除 API
    ========================================================================== */
 
 export async function checkStaffSession() {
@@ -337,13 +418,12 @@ export async function checkStaffSession() {
       });
       if (res.ok) return true;
     } catch {
-      // 驗證失敗
+      // 忽略
     }
     sessionStorage.removeItem(LOCAL_STAFF_TOKEN_KEY);
     return false;
   }
 
-  // Firebase Auth 檢查是否已使用員工 Email/Password 登入
   const { auth, authMod } = await getFirebase();
   return new Promise((resolve) => {
     const unsub = authMod.onAuthStateChanged(auth, (user) => {
@@ -366,9 +446,7 @@ export async function loginStaff({ email, password, pin }) {
       body: JSON.stringify({ pin })
     });
     const data = await res.json();
-    if (!res.ok) {
-      throw new Error(data.error || '員工密碼錯誤');
-    }
+    if (!res.ok) throw new Error(data.error || '員工密碼錯誤');
     sessionStorage.setItem(LOCAL_STAFF_TOKEN_KEY, data.token);
     return { email: '門市員工' };
   }
@@ -406,7 +484,7 @@ export async function logoutStaff() {
           headers: { Authorization: `Bearer ${token}` }
         });
       } catch {
-        // 忽略錯誤
+        // 忽略
       }
     }
     return;
@@ -468,26 +546,20 @@ export async function subscribeStaffOrders({
         ordersMap = new Map(list.map((o) => [o.orderNo, o]));
         onOrdersSnapshot(list);
       } catch (err) {
-        if (err.code === 401) {
-          onUnauthorized?.();
-        } else {
-          onConnectionChange(false, '同步失敗');
-        }
+        if (err.code === 401) onUnauthorized?.();
+        else onConnectionChange(false, '同步失敗');
       }
     };
 
     await syncAll();
 
     const es = new EventSource(`/api/staff/events?token=${encodeURIComponent(token)}`);
-    es.addEventListener('connected', () => {
-      onConnectionChange(true, '即時連線中');
-    });
+    es.addEventListener('connected', () => onConnectionChange(true, '即時連線中'));
     es.addEventListener('new_order', (e) => {
       try {
         const order = JSON.parse(e.data);
         ordersMap.set(order.orderNo, order);
-        const list = [...ordersMap.values()].sort((a, b) => (b.id || 0) - (a.id || 0));
-        onOrdersSnapshot(list);
+        onOrdersSnapshot([...ordersMap.values()].sort((a, b) => (b.id || 0) - (a.id || 0)));
         onNewOrder(order);
       } catch {
         syncAll();
@@ -497,15 +569,21 @@ export async function subscribeStaffOrders({
       try {
         const order = JSON.parse(e.data);
         ordersMap.set(order.orderNo, order);
-        const list = [...ordersMap.values()].sort((a, b) => (b.id || 0) - (a.id || 0));
-        onOrdersSnapshot(list);
+        onOrdersSnapshot([...ordersMap.values()].sort((a, b) => (b.id || 0) - (a.id || 0)));
       } catch {
         syncAll();
       }
     });
-    es.onerror = () => {
-      onConnectionChange(false, '重新連線中...');
-    };
+    es.addEventListener('order_deleted', (e) => {
+      try {
+        const data = JSON.parse(e.data);
+        ordersMap.delete(data.orderNo);
+        onOrdersSnapshot([...ordersMap.values()].sort((a, b) => (b.id || 0) - (a.id || 0)));
+      } catch {
+        syncAll();
+      }
+    });
+    es.onerror = () => onConnectionChange(false, '重新連線中...');
 
     const pollTimer = setInterval(syncAll, 8000);
     return () => {
@@ -514,7 +592,6 @@ export async function subscribeStaffOrders({
     };
   }
 
-  // Firebase Firestore 即時監聽（無需複合索引）
   const { db, fsMod } = await getFirebase();
   const today = getLocalDateStr();
   const q = fsMod.query(
@@ -544,27 +621,58 @@ export async function subscribeStaffOrders({
         for (const item of list) {
           if (!knownIds.has(item.docId)) {
             knownIds.add(item.docId);
-            if (item.status === 'pending') {
-              onNewOrder(item);
-            }
+            if (item.status === 'pending') onNewOrder(item);
           }
         }
       }
     },
     (err) => {
-      if (err?.code === 'permission-denied') {
-        onUnauthorized?.();
-      } else {
-        onConnectionChange(false, '連線異常，重試中...');
-      }
+      if (err?.code === 'permission-denied') onUnauthorized?.();
+      else onConnectionChange(false, '連線異常，重試中...');
     }
   );
 
   return unsub;
 }
 
-export async function updateStaffOrderStatus(order, newStatus) {
+export async function updateStaffOrder(order, changes) {
   const mode = getBackendMode();
+
+  const nextDiningMode = changes.diningMode ?? order.diningMode;
+  const nextTableNo = changes.tableNo !== undefined ? String(changes.tableNo).trim() : (order.tableNo || '');
+  const nextCustomerName =
+    changes.customerName !== undefined ? String(changes.customerName).trim() : (order.customerName || '');
+  const nextDiningLabel =
+    nextDiningMode === 'dine-in'
+      ? `內用（桌號 ${nextTableNo || 'A1'}）`
+      : nextCustomerName
+        ? `外帶（${nextCustomerName}）`
+        : '外帶';
+  const nextIsMember = changes.isMember !== undefined ? Boolean(changes.isMember) : Boolean(order.isMember);
+  const nextStatus = changes.status ?? order.status;
+  const nextNote = changes.note !== undefined ? String(changes.note).trim() : (order.note || '');
+  const nextItems = (changes.items ?? order.items).map((it) => {
+    const qty = Math.max(1, Number(it.qty) || 1);
+    const unitPrice = Math.max(0, Number(it.unitPrice) || 0);
+    return {
+      itemId: it.itemId || '',
+      name: String(it.name || '').trim() || '自訂品項',
+      isDrink: it.isDrink !== false,
+      spec: String(it.spec || '').trim(),
+      note: String(it.note || '').trim(),
+      qty,
+      unitPrice,
+      lineTotal: unitPrice * qty
+    };
+  });
+
+  if (nextItems.length === 0) {
+    throw new Error('訂單至少須保留一項餐點（若要整筆移除請使用刪除訂單）');
+  }
+
+  const nextTotals = recalculateOrderTotals(nextItems, nextDiningMode, nextIsMember);
+  const updatedAt = formatDateTime(new Date());
+
   if (mode === 'local') {
     const token = sessionStorage.getItem(LOCAL_STAFF_TOKEN_KEY) || '';
     const res = await fetch(`/api/staff/orders/${encodeURIComponent(order.orderNo)}`, {
@@ -573,7 +681,15 @@ export async function updateStaffOrderStatus(order, newStatus) {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${token}`
       },
-      body: JSON.stringify({ status: newStatus })
+      body: JSON.stringify({
+        status: nextStatus,
+        diningMode: nextDiningMode,
+        tableNo: nextTableNo,
+        customerName: nextCustomerName,
+        isMember: nextIsMember,
+        note: nextNote,
+        items: nextItems
+      })
     });
     if (res.status === 401) {
       const err = new Error('UNAUTHORIZED');
@@ -581,33 +697,43 @@ export async function updateStaffOrderStatus(order, newStatus) {
       throw err;
     }
     const data = await res.json();
-    if (!res.ok) {
-      throw new Error(data.error || '更新狀態失敗');
-    }
+    if (!res.ok) throw new Error(data.error || '更新訂單失敗');
     return data;
   }
 
   const { db, fsMod } = await getFirebase();
   const ref = fsMod.doc(db, 'orders', order.docId);
-  const updatedAt = formatDateTime(new Date());
-  await fsMod.updateDoc(ref, {
-    status: newStatus,
+  const patchDoc = {
+    status: nextStatus,
+    diningMode: nextDiningMode,
+    tableNo: nextTableNo,
+    customerName: nextCustomerName,
+    diningLabel: nextDiningLabel,
+    isMember: nextIsMember,
+    note: nextNote,
+    items: nextItems,
+    totals: nextTotals,
     updatedAt
-  });
-  return { ...order, status: newStatus, updatedAt };
+  };
+  await fsMod.updateDoc(ref, patchDoc);
+  return { ...order, ...patchDoc };
+}
+
+export async function updateStaffOrderStatus(order, newStatus) {
+  return updateStaffOrder(order, { status: newStatus });
 }
 
 export async function updateStaffOrderMember(order, isMember) {
+  return updateStaffOrder(order, { isMember });
+}
+
+export async function deleteStaffOrder(order) {
   const mode = getBackendMode();
   if (mode === 'local') {
     const token = sessionStorage.getItem(LOCAL_STAFF_TOKEN_KEY) || '';
     const res = await fetch(`/api/staff/orders/${encodeURIComponent(order.orderNo)}`, {
-      method: 'PATCH',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`
-      },
-      body: JSON.stringify({ isMember: Boolean(isMember) })
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${token}` }
     });
     if (res.status === 401) {
       const err = new Error('UNAUTHORIZED');
@@ -615,30 +741,11 @@ export async function updateStaffOrderMember(order, isMember) {
       throw err;
     }
     const data = await res.json();
-    if (!res.ok) {
-      throw new Error(data.error || '更新會員狀態失敗');
-    }
+    if (!res.ok) throw new Error(data.error || '刪除訂單失敗');
     return data;
   }
 
   const { db, fsMod } = await getFirebase();
-  const ref = fsMod.doc(db, 'orders', order.docId);
-  const updatedAt = formatDateTime(new Date());
-  const subtotal = Number(order.totals?.subtotal || 0);
-  const takeoutDiscount = Number(order.totals?.takeoutDiscount || 0);
-  const totalQty = Number(order.totals?.totalQty || 0);
-  const memberDiscount = isMember ? totalQty * MEMBER_ITEM_DISCOUNT : 0;
-  const total = Math.max(0, subtotal - takeoutDiscount - memberDiscount);
-  const nextTotals = {
-    ...order.totals,
-    memberDiscount,
-    total
-  };
-
-  await fsMod.updateDoc(ref, {
-    isMember: Boolean(isMember),
-    totals: nextTotals,
-    updatedAt
-  });
-  return { ...order, isMember: Boolean(isMember), totals: nextTotals, updatedAt };
+  await fsMod.deleteDoc(fsMod.doc(db, 'orders', order.docId));
+  return { deleted: true, orderNo: order.orderNo };
 }

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-來發咖啡點餐系統後端伺服器（純 Python 標準函式庫，免安裝額外套件）
+來發咖啡點餐系統後端伺服器（本機開發／店內區網用；純 Python 標準函式庫）
 - 顧客端：http://localhost:8765/
 - 員工端：http://localhost:8765/staff（預設員工密碼：8888，可用環境變數 LAIFA_STAFF_PIN 覆蓋）
 """
@@ -14,7 +14,6 @@ import queue
 import secrets
 import sqlite3
 import threading
-import time
 from datetime import datetime
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -31,37 +30,32 @@ TAKEOUT_DRINK_DISCOUNT = 20
 MEMBER_ITEM_DISCOUNT = 10
 
 VALID_STATUSES = {"pending", "preparing", "ready", "completed", "cancelled"}
+VALID_CATEGORIES = {"black", "latte", "pour-over", "tea", "dessert"}
 
-# 伺服器端權威價目表（防止前端竄改金額）
-MENU_CATALOG = {
-    "classic-black": {"name": "一般黑咖啡（美式）", "price": 80, "isDrink": True},
-    "specialty-black": {"name": "精品黑咖啡", "price": 100, "isDrink": True},
-    "espresso-40": {"name": "ESPRESSO（40cc）", "price": 80, "isDrink": True},
-    "pingtung-lemon": {"name": "屏東檸檬咖啡（西西里）", "price": 120, "isDrink": True},
-    "dirty-coffee": {"name": "冰髒咖啡 Dirty", "price": 110, "isDrink": True},
-    "classic-latte": {"name": "一般拿鐵", "price": 100, "isDrink": True},
-    "flat-white": {"name": "Flat White 澳白", "price": 100, "isDrink": True},
-    "specialty-latte": {"name": "精品拿鐵", "price": 130, "isDrink": True},
-    "brown-sugar-latte": {"name": "台灣黑糖拿鐵咖啡", "price": 120, "isDrink": True},
-    "rose-salt-latte": {"name": "異國玫瑰海鹽拿鐵咖啡", "price": 120, "isDrink": True},
-    "uji-matcha-coffee-latte": {"name": "日本宇治抹茶拿鐵咖啡", "price": 130, "isDrink": True},
-    "valrhona-mocha": {"name": "法芙娜可可拿鐵咖啡", "price": 150, "isDrink": True},
-    "oatside-latte": {"name": "Oatside 燕麥奶拿鐵", "price": 120, "isDrink": True},
-    "drip-yirgacheffe": {"name": "衣索比亞 耶加雪菲", "price": 120, "isDrink": True},
-    "drip-costa-rica": {"name": "哥斯大黎加 音樂家系列", "price": 130, "isDrink": True},
-    "drip-guatemala": {"name": "瓜地馬拉 薇薇特南果", "price": 110, "isDrink": True},
-    "uva-milk-tea": {"name": "斯里蘭卡烏瓦鮮奶茶", "price": 100, "isDrink": True},
-    "honey-sencha-milk-tea": {"name": "日本蜂蜜煎茶鮮奶茶", "price": 110, "isDrink": True},
-    "chamomile-milk-tea": {"name": "洋甘菊煎奶茶", "price": 110, "isDrink": True},
-    "uji-matcha-aulait": {"name": "日本宇治抹茶歐蕾", "price": 110, "isDrink": True},
-}
+DEFAULT_DRINKS = [
+    {"id": "classic-black", "category": "black", "name": "一般黑咖啡（美式）", "price": 80, "isDrink": True, "tag": "", "description": "自家烘焙義式配方，醇厚順口，尾韻帶有烘焙堅果與可可香。", "temps": ["hot", "iced"], "defaultTemp": "iced", "iceAdjustable": True, "sugarMode": "adjustable", "defaultSugar": "無糖", "allowAddons": ["extra-shot"], "soldOut": False},
+    {"id": "specialty-black", "category": "black", "name": "精品黑咖啡", "price": 100, "isDrink": True, "tag": "", "description": "選用淺中焙單品豆萃取，酸質明亮、香氣乾淨俐落。", "temps": ["hot", "iced"], "defaultTemp": "iced", "iceAdjustable": True, "sugarMode": "adjustable", "defaultSugar": "無糖", "allowAddons": ["extra-shot"], "soldOut": False},
+    {"id": "espresso-40", "category": "black", "name": "ESPRESSO（40cc）", "price": 80, "isDrink": True, "tag": "僅熱飲", "description": "細緻厚實咖啡油脂，濃縮焦糖甜感與飽滿風味。", "temps": ["hot"], "defaultTemp": "hot", "iceAdjustable": False, "sugarMode": "fixed", "fixedSugarLabel": "無糖", "allowAddons": [], "soldOut": False},
+    {"id": "pingtung-lemon", "category": "black", "name": "屏東檸檬咖啡（西西里）", "price": 120, "isDrink": True, "tag": "招牌", "description": "屏東新鮮檸檬原汁結合濃縮咖啡，微酸甘甜、沁涼解膩。", "temps": ["iced"], "defaultTemp": "iced", "iceAdjustable": True, "sugarMode": "adjustable", "defaultSugar": "微糖", "allowAddons": ["extra-shot"], "soldOut": False},
+    {"id": "dirty-coffee", "category": "black", "name": "冰髒咖啡 Dirty", "price": 110, "isDrink": True, "tag": "人氣", "description": "冰鎮鮮奶直上熱義式濃縮，大口飲下感受冷熱交錯的濃厚層次。", "temps": ["iced"], "defaultTemp": "iced", "iceAdjustable": False, "fixedIceLabel": "無冰塊（冰鎮鮮奶）", "sugarMode": "fixed", "fixedSugarLabel": "無糖", "allowAddons": ["oat-milk"], "soldOut": False},
+    {"id": "classic-latte", "category": "latte", "name": "一般拿鐵", "price": 100, "isDrink": True, "tag": "", "description": "經典配方濃縮與小農鮮奶交融，奶泡綿密順滑。", "temps": ["hot", "iced"], "defaultTemp": "iced", "iceAdjustable": True, "sugarMode": "adjustable", "defaultSugar": "無糖", "allowAddons": ["oat-milk", "extra-shot"], "soldOut": False},
+    {"id": "flat-white", "category": "latte", "name": "Flat White 澳白", "price": 100, "isDrink": True, "tag": "", "description": "濃縮比例更厚重，搭配薄層微奶泡，突顯咖啡本味。", "temps": ["hot", "iced"], "defaultTemp": "hot", "iceAdjustable": True, "sugarMode": "adjustable", "defaultSugar": "無糖", "allowAddons": ["oat-milk", "extra-shot"], "soldOut": False},
+    {"id": "specialty-latte", "category": "latte", "name": "精品拿鐵", "price": 130, "isDrink": True, "tag": "", "description": "單品豆義式濃縮遇上鮮奶，帶出優雅果香與柔滑乳甜。", "temps": ["hot", "iced"], "defaultTemp": "iced", "iceAdjustable": True, "sugarMode": "adjustable", "defaultSugar": "無糖", "allowAddons": ["oat-milk", "extra-shot"], "soldOut": False},
+    {"id": "brown-sugar-latte", "category": "latte", "name": "台灣黑糖拿鐵咖啡", "price": 120, "isDrink": True, "tag": "人氣", "description": "上層鋪滿台灣黑糖炙燒成薄脆糖片，焦香濃郁迷人。", "temps": ["hot", "iced"], "defaultTemp": "hot", "iceAdjustable": True, "sugarMode": "fixed", "fixedSugarLabel": "微甜（炙燒黑糖）", "allowAddons": ["oat-milk", "extra-shot"], "soldOut": False},
+    {"id": "rose-salt-latte", "category": "latte", "name": "異國玫瑰海鹽拿鐵咖啡", "price": 120, "isDrink": True, "tag": "招牌", "description": "淡雅玫瑰花香點綴微鹹海鹽奶泡，溫柔細膩的店內人氣款。", "temps": ["hot", "iced"], "defaultTemp": "iced", "iceAdjustable": True, "sugarMode": "adjustable", "defaultSugar": "微糖", "allowAddons": ["oat-milk", "extra-shot"], "soldOut": False},
+    {"id": "uji-matcha-coffee-latte", "category": "latte", "name": "日本宇治抹茶拿鐵咖啡", "price": 130, "isDrink": True, "tag": "", "description": "宇治抹茶、小農鮮奶與義式濃縮三重漸層，茶香與咖香並陳。", "temps": ["hot", "iced"], "defaultTemp": "iced", "iceAdjustable": True, "sugarMode": "fixed", "fixedSugarLabel": "甜度固定", "allowAddons": ["oat-milk"], "soldOut": False},
+    {"id": "valrhona-mocha", "category": "latte", "name": "法芙娜可可拿鐵咖啡", "price": 150, "isDrink": True, "tag": "", "description": "法國法芙娜頂級可可粉調和濃縮與鮮奶，苦甜厚實。", "temps": ["hot", "iced"], "defaultTemp": "hot", "iceAdjustable": True, "sugarMode": "fixed", "fixedSugarLabel": "微苦甜固定", "allowAddons": ["oat-milk", "extra-shot"], "soldOut": False},
+    {"id": "oatside-latte", "category": "latte", "name": "Oatside 燕麥奶拿鐵", "price": 120, "isDrink": True, "tag": "植物奶", "description": "以香濃 Oatside 燕麥奶取代鮮奶，麥香滑順無乳糖負擔。", "temps": ["hot", "iced"], "defaultTemp": "iced", "iceAdjustable": True, "sugarMode": "adjustable", "defaultSugar": "無糖", "allowAddons": ["extra-shot"], "soldOut": False},
+    {"id": "drip-yirgacheffe", "category": "pour-over", "name": "衣索比亞 耶加雪菲", "price": 120, "isDrink": True, "tag": "淺焙", "description": "水洗處理｜白花茉莉、柑橘果酸、尾韻如檸檬紅茶般清甜。", "temps": ["hot", "iced"], "defaultTemp": "hot", "iceAdjustable": True, "sugarMode": "fixed", "fixedSugarLabel": "無糖", "allowAddons": [], "soldOut": False},
+    {"id": "drip-costa-rica", "category": "pour-over", "name": "哥斯大黎加 音樂家系列", "price": 130, "isDrink": True, "tag": "淺中焙", "description": "葡萄乾蜜處理｜熟成莓果、蜂蜜甜香、口感圓潤飽滿。", "temps": ["hot", "iced"], "defaultTemp": "hot", "iceAdjustable": True, "sugarMode": "fixed", "fixedSugarLabel": "無糖", "allowAddons": [], "soldOut": False},
+    {"id": "drip-guatemala", "category": "pour-over", "name": "瓜地馬拉 薇薇特南果", "price": 110, "isDrink": True, "tag": "中深焙", "description": "水洗處理｜烘烤杏仁、黑巧克力與焦糖甜感，厚實沉穩。", "temps": ["hot", "iced"], "defaultTemp": "hot", "iceAdjustable": True, "sugarMode": "fixed", "fixedSugarLabel": "無糖", "allowAddons": [], "soldOut": False},
+    {"id": "uva-milk-tea", "category": "tea", "name": "斯里蘭卡烏瓦鮮奶茶", "price": 100, "isDrink": True, "tag": "", "description": "嚴選斯里蘭卡烏瓦紅茶現泡，結合小農鮮奶，茶香溫潤不澀。", "temps": ["hot", "iced"], "defaultTemp": "iced", "iceAdjustable": True, "sugarMode": "adjustable", "defaultSugar": "微糖", "allowAddons": ["oat-milk"], "soldOut": False},
+    {"id": "honey-sencha-milk-tea", "category": "tea", "name": "日本蜂蜜煎茶鮮奶茶", "price": 110, "isDrink": True, "tag": "人氣", "description": "清雅日式煎茶調和天然蜂蜜與鮮奶，入口柔和回甘。", "temps": ["hot", "iced"], "defaultTemp": "iced", "iceAdjustable": True, "sugarMode": "fixed", "fixedSugarLabel": "蜂蜜微甜", "allowAddons": ["oat-milk"], "soldOut": False},
+    {"id": "chamomile-milk-tea", "category": "tea", "name": "洋甘菊煎奶茶", "price": 110, "isDrink": True, "tag": "", "description": "舒緩洋甘菊花香揉合清爽煎茶與鮮奶，尾韻淡雅清香。", "temps": ["hot", "iced"], "defaultTemp": "hot", "iceAdjustable": True, "sugarMode": "adjustable", "defaultSugar": "微糖", "allowAddons": ["oat-milk"], "soldOut": False},
+    {"id": "uji-matcha-aulait", "category": "tea", "name": "日本宇治抹茶歐蕾", "price": 110, "isDrink": True, "tag": "無咖啡", "description": "純粹宇治抹茶刷融小農鮮奶，微苦回甘、茶韻濃厚。", "temps": ["hot", "iced"], "defaultTemp": "iced", "iceAdjustable": True, "sugarMode": "fixed", "fixedSugarLabel": "甜度固定", "allowAddons": ["oat-milk"], "soldOut": False},
+]
 
-ADDON_PRICES = {
-    "oat-milk": 20,
-    "extra-shot": 20,
-}
-
-# 禁止透過靜態檔案直接下載的檔案
+ADDON_PRICES = {"oat-milk": 20, "extra-shot": 20}
 BLOCKED_FILES = {"server.py", "orders.db", "orders.db-journal", "orders.db-wal", "orders.db-shm"}
 
 db_lock = threading.Lock()
@@ -117,61 +111,6 @@ def init_db() -> None:
         conn.close()
 
 
-def get_dessert_board() -> dict:
-    with db_lock:
-        conn = get_db()
-        row = conn.execute(
-            "SELECT value_json, updated_at FROM settings WHERE key = 'dessert_board'"
-        ).fetchone()
-        conn.close()
-    if not row:
-        return {"items": [], "note": "", "updatedAt": ""}
-    data = json.loads(row["value_json"])
-    data["updatedAt"] = row["updated_at"]
-    return data
-
-
-def save_dessert_board(payload: dict) -> dict:
-    raw_items = payload.get("items") or []
-    if not isinstance(raw_items, list):
-        raise ValueError("白板甜點列表格式錯誤")
-    clean_items = []
-    for idx, it in enumerate(raw_items[:30]):
-        name = str(it.get("name") or "").strip()[:40]
-        if not name:
-            continue
-        price = max(0, min(9999, int(it.get("price") or 0)))
-        item_id = str(it.get("id") or f"wb-{idx + 1}").strip()[:40]
-        clean_items.append(
-            {
-                "id": item_id,
-                "name": name,
-                "price": price,
-                "tag": str(it.get("tag") or "").strip()[:12],
-                "description": str(it.get("description") or "").strip()[:120],
-                "canHeat": bool(it.get("canHeat")),
-                "soldOut": bool(it.get("soldOut")),
-            }
-        )
-    board_note = str(payload.get("note") or "").strip()[:120]
-    now_str = datetime.now().strftime("%Y/%m/%d %H:%M")
-    board_data = {"items": clean_items, "note": board_note, "updatedAt": now_str}
-    with db_lock:
-        conn = get_db()
-        conn.execute(
-            """
-            INSERT INTO settings (key, value_json, updated_at)
-            VALUES ('dessert_board', ?, ?)
-            ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at
-            """,
-            (json.dumps({"items": clean_items, "note": board_note}, ensure_ascii=False), now_str),
-        )
-        conn.commit()
-        conn.close()
-    broadcast_event("board_updated", board_data)
-    return board_data
-
-
 def broadcast_event(event_name: str, payload: dict) -> None:
     message = f"event: {event_name}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
     with sse_lock:
@@ -183,6 +122,91 @@ def broadcast_event(event_name: str, payload: dict) -> None:
                 dead.append(q)
         for q in dead:
             sse_clients.discard(q)
+
+
+def get_store_menu() -> dict:
+    with db_lock:
+        conn = get_db()
+        row = conn.execute(
+            "SELECT value_json, updated_at FROM settings WHERE key = 'store_menu'"
+        ).fetchone()
+        conn.close()
+    if not row:
+        return {"items": [dict(d) for d in DEFAULT_DRINKS], "dessertNote": "", "updatedAt": ""}
+    data = json.loads(row["value_json"])
+    data["updatedAt"] = row["updated_at"]
+    return data
+
+
+def save_store_menu(payload: dict) -> dict:
+    raw_items = payload.get("items")
+    if not isinstance(raw_items, list):
+        raise ValueError("菜單列表格式錯誤")
+
+    clean_items = []
+    for idx, it in enumerate(raw_items[:120]):
+        name = str(it.get("name") or "").strip()[:50]
+        if not name:
+            continue
+        category = str(it.get("category") or "black").strip()
+        if category not in VALID_CATEGORIES:
+            category = "black"
+        is_drink = category != "dessert"
+        price = max(0, min(9999, int(it.get("price") or 0)))
+        item_id = str(it.get("id") or f"item-{idx + 1}").strip()[:48]
+
+        item_obj = {
+            "id": item_id,
+            "category": category,
+            "name": name,
+            "price": price,
+            "isDrink": is_drink,
+            "tag": str(it.get("tag") or "").strip()[:14],
+            "description": str(it.get("description") or "").strip()[:160],
+            "soldOut": bool(it.get("soldOut")),
+        }
+        if is_drink:
+            temps = it.get("temps") if isinstance(it.get("temps"), list) and it.get("temps") else ["hot", "iced"]
+            temps = [t for t in temps if t in ("hot", "iced")] or ["hot", "iced"]
+            default_temp = it.get("defaultTemp") if it.get("defaultTemp") in temps else temps[0]
+            sugar_mode = "fixed" if it.get("sugarMode") == "fixed" else "adjustable"
+            addons = it.get("allowAddons") if isinstance(it.get("allowAddons"), list) else []
+            item_obj.update(
+                {
+                    "temps": temps,
+                    "defaultTemp": default_temp,
+                    "iceAdjustable": bool(it.get("iceAdjustable", True)),
+                    "fixedIceLabel": str(it.get("fixedIceLabel") or ""),
+                    "sugarMode": sugar_mode,
+                    "defaultSugar": str(it.get("defaultSugar") or "無糖"),
+                    "fixedSugarLabel": str(it.get("fixedSugarLabel") or "甜度固定"),
+                    "allowAddons": [a for a in addons if a in ADDON_PRICES],
+                }
+            )
+        else:
+            item_obj["canHeat"] = bool(it.get("canHeat"))
+            item_obj["defaultHeat"] = "微烤加熱" if item_obj["canHeat"] else ""
+
+        clean_items.append(item_obj)
+
+    dessert_note = str(payload.get("dessertNote") or "").strip()[:140]
+    now_str = datetime.now().strftime("%Y/%m/%d %H:%M")
+    menu_data = {"items": clean_items, "dessertNote": dessert_note, "updatedAt": now_str}
+    with db_lock:
+        conn = get_db()
+        conn.execute(
+            """
+            INSERT INTO settings (key, value_json, updated_at)
+            VALUES ('store_menu', ?, ?)
+            ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at
+            """,
+            (json.dumps({"items": clean_items, "dessertNote": dessert_note}, ensure_ascii=False), now_str),
+        )
+        conn.commit()
+        conn.close()
+
+    broadcast_event("menu_updated", menu_data)
+    return menu_data
 
 
 def row_to_order(row: sqlite3.Row, include_token: bool = False) -> dict:
@@ -237,38 +261,30 @@ def create_order(payload: dict) -> dict:
     dining_mode = "takeout" if payload.get("diningMode") == "takeout" else "dine-in"
     table_no = str(payload.get("tableNo") or "A1").strip()[:20]
     customer_name = str(payload.get("customerName") or "").strip()[:20]
-    # 會員身分僅能由員工端認定，顧客送單時一律為 False
-    is_member = False
+    is_member = False  # 會員由員工認定
     order_note = str(payload.get("note") or "").strip()[:80]
 
-    board = get_dessert_board()
-    board_map = {it["id"]: it for it in board.get("items", [])}
+    store_menu = get_store_menu()
+    menu_map = {it["id"]: it for it in store_menu.get("items", [])}
 
-    if dining_mode == "dine-in":
-        dining_label = f"內用（桌號 {table_no}）"
-    else:
-        dining_label = f"外帶（{customer_name}）" if customer_name else "外帶"
+    dining_label = (
+        f"內用（桌號 {table_no}）"
+        if dining_mode == "dine-in"
+        else (f"外帶（{customer_name}）" if customer_name else "外帶")
+    )
 
     normalized_items = []
     subtotal = 0
     takeout_discount = 0
-    member_discount = 0
     total_qty = 0
 
     for entry in raw_items:
         item_id = str(entry.get("itemId") or "")
-        catalog_item = MENU_CATALOG.get(item_id)
+        catalog_item = menu_map.get(item_id)
         if not catalog_item:
-            board_dessert = board_map.get(item_id)
-            if not board_dessert:
-                raise ValueError(f"品項未在今日供應名單中：{item_id}")
-            if board_dessert.get("soldOut"):
-                raise ValueError(f"「{board_dessert['name']}」今日已售完")
-            catalog_item = {
-                "name": board_dessert["name"],
-                "price": int(board_dessert["price"]),
-                "isDrink": False,
-            }
+            raise ValueError(f"品項目前未供應：{item_id}")
+        if catalog_item.get("soldOut"):
+            raise ValueError(f"「{catalog_item['name']}」今日已售完")
 
         qty = int(entry.get("qty") or 0)
         if qty < 1 or qty > 30:
@@ -280,20 +296,19 @@ def create_order(payload: dict) -> dict:
         valid_addons = [a for a in addons if a in ADDON_PRICES]
         addons_sum = sum(ADDON_PRICES[a] for a in valid_addons)
 
-        unit_base = catalog_item["price"] + addons_sum
+        unit_base = int(catalog_item["price"]) + addons_sum
         line_total = unit_base * qty
 
         subtotal += line_total
         total_qty += qty
-        if catalog_item["isDrink"] and dining_mode == "takeout":
+        if catalog_item.get("isDrink") and dining_mode == "takeout":
             takeout_discount += TAKEOUT_DRINK_DISCOUNT * qty
-        if is_member:
-            member_discount += MEMBER_ITEM_DISCOUNT * qty
 
         normalized_items.append(
             {
                 "itemId": item_id,
                 "name": catalog_item["name"],
+                "isDrink": bool(catalog_item.get("isDrink")),
                 "spec": str(entry.get("spec") or "").strip()[:80],
                 "note": str(entry.get("note") or "").strip()[:60],
                 "qty": qty,
@@ -302,7 +317,7 @@ def create_order(payload: dict) -> dict:
             }
         )
 
-    total = max(0, subtotal - takeout_discount - member_discount)
+    total = max(0, subtotal - takeout_discount)
     now = datetime.now()
     created_at = now.strftime("%Y/%m/%d %H:%M:%S")
     business_date = now.strftime("%Y-%m-%d")
@@ -330,20 +345,18 @@ def create_order(payload: dict) -> dict:
                 table_no,
                 customer_name,
                 dining_label,
-                1 if is_member else 0,
+                0,
                 order_note,
                 json.dumps(normalized_items, ensure_ascii=False),
                 subtotal,
                 takeout_discount,
-                member_discount,
+                0,
                 total,
                 total_qty,
             ),
         )
         conn.commit()
-        row = conn.execute(
-            "SELECT * FROM orders WHERE order_no = ?", (order_no,)
-        ).fetchone()
+        row = conn.execute("SELECT * FROM orders WHERE order_no = ?", (order_no,)).fetchone()
         conn.close()
 
     staff_order = row_to_order(row, include_token=False)
@@ -356,7 +369,6 @@ class LaifaHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def log_message(self, format: str, *args) -> None:
-        # 保留精簡日誌
         print(f"[{datetime.now().strftime('%H:%M:%S')}] {self.address_string()} {format % args}")
 
     def send_json(self, status: int, data: dict | list) -> None:
@@ -370,7 +382,7 @@ class LaifaHandler(BaseHTTPRequestHandler):
 
     def read_json_body(self) -> dict:
         length = int(self.headers.get("Content-Length") or 0)
-        if length <= 0 or length > 200_000:
+        if length <= 0 or length > 300_000:
             raise ValueError("請求內容無效或過大")
         raw = self.rfile.read(length)
         return json.loads(raw.decode("utf-8"))
@@ -385,12 +397,8 @@ class LaifaHandler(BaseHTTPRequestHandler):
         return bool(token) and token in staff_tokens
 
     def serve_static_file(self, rel_path: str) -> None:
-        clean = rel_path.lstrip("/")
-        if not clean:
-            clean = "index.html"
+        clean = rel_path.lstrip("/") or "index.html"
         target = (BASE_DIR / clean).resolve()
-
-        # 防止路徑穿越及存取後端程式碼／資料庫
         if BASE_DIR not in target.parents and target != BASE_DIR:
             self.send_error(HTTPStatus.FORBIDDEN, "Forbidden")
             return
@@ -417,22 +425,18 @@ class LaifaHandler(BaseHTTPRequestHandler):
         path = parsed.path
         query = parse_qs(parsed.query)
 
-        # 顧客端首頁（僅點餐介面）
         if path in ("/", "/index.html"):
             self.serve_static_file("index.html")
             return
 
-        # 員工端獨立入口
         if path in ("/staff", "/staff/", "/staff.html"):
             self.serve_static_file("staff.html")
             return
 
-        # 今日甜點小白板（顧客與員工皆可讀取）
-        if path == "/api/board":
-            self.send_json(HTTPStatus.OK, get_dessert_board())
+        if path == "/api/menu":
+            self.send_json(HTTPStatus.OK, get_store_menu())
             return
 
-        # 顧客查詢自己單筆訂單狀態（需附帶下單時回傳的 receiptToken）
         if path.startswith("/api/orders/") and path.endswith("/status"):
             parts = path.strip("/").split("/")
             if len(parts) == 4:
@@ -451,7 +455,6 @@ class LaifaHandler(BaseHTTPRequestHandler):
                 self.send_json(HTTPStatus.OK, row_to_order(row, include_token=False))
                 return
 
-        # 員工端取得所有訂單列表
         if path == "/api/staff/orders":
             if not self.is_staff_authorized(query):
                 self.send_json(HTTPStatus.UNAUTHORIZED, {"error": "請先輸入員工密碼登入"})
@@ -471,7 +474,6 @@ class LaifaHandler(BaseHTTPRequestHandler):
             self.send_json(HTTPStatus.OK, {"orders": [row_to_order(r) for r in rows]})
             return
 
-        # 員工端即時推播 SSE 連線
         if path == "/api/staff/events":
             if not self.is_staff_authorized(query):
                 self.send_json(HTTPStatus.UNAUTHORIZED, {"error": "未授權的連線"})
@@ -479,14 +481,12 @@ class LaifaHandler(BaseHTTPRequestHandler):
             self.handle_sse()
             return
 
-        # 其他靜態資源（styles.css, app.js, menu-data.js, staff.css, staff.js）
         self.serve_static_file(path)
 
     def do_POST(self) -> None:
         parsed = urlparse(self.path)
         path = parsed.path
 
-        # 顧客送出新訂單
         if path == "/api/orders":
             try:
                 payload = self.read_json_body()
@@ -500,7 +500,6 @@ class LaifaHandler(BaseHTTPRequestHandler):
             self.send_json(HTTPStatus.CREATED, order)
             return
 
-        # 員工登入驗證（PIN）
         if path == "/api/staff/login":
             try:
                 payload = self.read_json_body()
@@ -516,7 +515,6 @@ class LaifaHandler(BaseHTTPRequestHandler):
             self.send_json(HTTPStatus.OK, {"token": token})
             return
 
-        # 員工登出
         if path == "/api/staff/logout":
             auth = self.headers.get("Authorization", "")
             if auth.startswith("Bearer "):
@@ -531,13 +529,13 @@ class LaifaHandler(BaseHTTPRequestHandler):
         path = parsed.path
         query = parse_qs(parsed.query)
 
-        if path == "/api/staff/board":
+        if path == "/api/staff/menu":
             if not self.is_staff_authorized(query):
                 self.send_json(HTTPStatus.UNAUTHORIZED, {"error": "請先輸入員工密碼登入"})
                 return
             try:
                 payload = self.read_json_body()
-                saved = save_dessert_board(payload)
+                saved = save_store_menu(payload)
             except (ValueError, json.JSONDecodeError) as exc:
                 self.send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                 return
@@ -562,49 +560,130 @@ class LaifaHandler(BaseHTTPRequestHandler):
                 self.send_json(HTTPStatus.BAD_REQUEST, {"error": "無效的請求格式"})
                 return
 
-            has_status = "status" in payload
-            has_member = "isMember" in payload
-            if not has_status and not has_member:
-                self.send_json(HTTPStatus.BAD_REQUEST, {"error": "未指定要更新的欄位"})
-                return
-
-            if has_status and str(payload.get("status") or "").strip() not in VALID_STATUSES:
-                self.send_json(HTTPStatus.BAD_REQUEST, {"error": "無效的訂單狀態"})
-                return
-
             now_str = datetime.now().strftime("%Y/%m/%d %H:%M:%S")
             with db_lock:
                 conn = get_db()
-                row = conn.execute(
-                    "SELECT * FROM orders WHERE order_no = ?", (order_no,)
-                ).fetchone()
+                row = conn.execute("SELECT * FROM orders WHERE order_no = ?", (order_no,)).fetchone()
                 if not row:
                     conn.close()
                     self.send_json(HTTPStatus.NOT_FOUND, {"error": "找不到該筆訂單"})
                     return
 
-                new_status = str(payload.get("status")).strip() if has_status else row["status"]
-                new_is_member = bool(payload.get("isMember")) if has_member else bool(row["is_member"])
-                new_member_discount = (row["total_qty"] * MEMBER_ITEM_DISCOUNT) if new_is_member else 0
-                new_total = max(0, row["subtotal"] - row["takeout_discount"] - new_member_discount)
+                new_status = row["status"]
+                if "status" in payload:
+                    cand = str(payload.get("status") or "").strip()
+                    if cand not in VALID_STATUSES:
+                        conn.close()
+                        self.send_json(HTTPStatus.BAD_REQUEST, {"error": "無效的訂單狀態"})
+                        return
+                    new_status = cand
+
+                new_dining_mode = (
+                    "takeout"
+                    if payload.get("diningMode", row["dining_mode"]) == "takeout"
+                    else "dine-in"
+                )
+                new_table_no = str(payload.get("tableNo", row["table_no"]) or "").strip()[:20]
+                new_customer_name = str(payload.get("customerName", row["customer_name"]) or "").strip()[:20]
+                new_dining_label = (
+                    f"內用（桌號 {new_table_no or 'A1'}）"
+                    if new_dining_mode == "dine-in"
+                    else (f"外帶（{new_customer_name}）" if new_customer_name else "外帶")
+                )
+                new_is_member = bool(payload["isMember"]) if "isMember" in payload else bool(row["is_member"])
+                new_note = str(payload.get("note", row["note"]) or "").strip()[:100]
+
+                # 允許員工修改品項明細（增刪品項、數量、規格、備註、單價）
+                if "items" in payload:
+                    raw_items = payload.get("items")
+                    if not isinstance(raw_items, list) or len(raw_items) == 0:
+                        conn.close()
+                        self.send_json(HTTPStatus.BAD_REQUEST, {"error": "訂單至少須保留一項餐點（若要整筆移除請使用刪除訂單）"})
+                        return
+                    clean_items = []
+                    for it in raw_items:
+                        qty = max(1, min(50, int(it.get("qty") or 1)))
+                        unit_price = max(0, min(9999, int(it.get("unitPrice") or 0)))
+                        clean_items.append(
+                            {
+                                "itemId": str(it.get("itemId") or ""),
+                                "name": str(it.get("name") or "").strip()[:50] or "自訂品項",
+                                "isDrink": bool(it.get("isDrink", True)),
+                                "spec": str(it.get("spec") or "").strip()[:100],
+                                "note": str(it.get("note") or "").strip()[:80],
+                                "qty": qty,
+                                "unitPrice": unit_price,
+                                "lineTotal": unit_price * qty,
+                            }
+                        )
+                else:
+                    clean_items = json.loads(row["items_json"])
+
+                subtotal = sum(int(it.get("lineTotal", int(it.get("unitPrice", 0)) * int(it.get("qty", 1)))) for it in clean_items)
+                total_qty = sum(int(it.get("qty", 1)) for it in clean_items)
+                drink_qty = sum(int(it.get("qty", 1)) for it in clean_items if it.get("isDrink", True))
+                takeout_discount = (drink_qty * TAKEOUT_DRINK_DISCOUNT) if new_dining_mode == "takeout" else 0
+                member_discount = (total_qty * MEMBER_ITEM_DISCOUNT) if new_is_member else 0
+                total = max(0, subtotal - takeout_discount - member_discount)
 
                 conn.execute(
                     """
                     UPDATE orders
-                    SET status = ?, is_member = ?, member_discount = ?, total = ?, updated_at = ?
+                    SET status = ?, dining_mode = ?, table_no = ?, customer_name = ?,
+                        dining_label = ?, is_member = ?, note = ?, items_json = ?,
+                        subtotal = ?, takeout_discount = ?, member_discount = ?,
+                        total = ?, total_qty = ?, updated_at = ?
                     WHERE order_no = ?
                     """,
-                    (new_status, 1 if new_is_member else 0, new_member_discount, new_total, now_str, order_no),
+                    (
+                        new_status,
+                        new_dining_mode,
+                        new_table_no,
+                        new_customer_name,
+                        new_dining_label,
+                        1 if new_is_member else 0,
+                        new_note,
+                        json.dumps(clean_items, ensure_ascii=False),
+                        subtotal,
+                        takeout_discount,
+                        member_discount,
+                        total,
+                        total_qty,
+                        now_str,
+                        order_no,
+                    ),
                 )
                 conn.commit()
-                updated_row = conn.execute(
-                    "SELECT * FROM orders WHERE order_no = ?", (order_no,)
-                ).fetchone()
+                updated_row = conn.execute("SELECT * FROM orders WHERE order_no = ?", (order_no,)).fetchone()
                 conn.close()
 
             updated = row_to_order(updated_row)
             broadcast_event("order_updated", updated)
             self.send_json(HTTPStatus.OK, updated)
+            return
+
+        self.send_json(HTTPStatus.NOT_FOUND, {"error": "找不到 API 路徑"})
+
+    def do_DELETE(self) -> None:
+        parsed = urlparse(self.path)
+        path = parsed.path
+        query = parse_qs(parsed.query)
+
+        if path.startswith("/api/staff/orders/"):
+            if not self.is_staff_authorized(query):
+                self.send_json(HTTPStatus.UNAUTHORIZED, {"error": "請先輸入員工密碼登入"})
+                return
+            order_no = path.rsplit("/", 1)[-1]
+            with db_lock:
+                conn = get_db()
+                cur = conn.execute("DELETE FROM orders WHERE order_no = ?", (order_no,))
+                conn.commit()
+                conn.close()
+            if cur.rowcount == 0:
+                self.send_json(HTTPStatus.NOT_FOUND, {"error": "找不到該筆訂單"})
+                return
+            broadcast_event("order_deleted", {"orderNo": order_no})
+            self.send_json(HTTPStatus.OK, {"deleted": True, "orderNo": order_no})
             return
 
         self.send_json(HTTPStatus.NOT_FOUND, {"error": "找不到 API 路徑"})
@@ -621,17 +700,14 @@ class LaifaHandler(BaseHTTPRequestHandler):
             sse_clients.add(client_queue)
 
         try:
-            # 立即送出連線確認
             self.wfile.write(b"event: connected\ndata: {\"ok\":true}\n\n")
             self.wfile.flush()
-
             while True:
                 try:
                     msg = client_queue.get(timeout=20)
                     self.wfile.write(msg.encode("utf-8"))
                     self.wfile.flush()
                 except queue.Empty:
-                    # 每 20 秒送出心跳保持連線
                     self.wfile.write(b": heartbeat\n\n")
                     self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError, OSError):
@@ -644,7 +720,7 @@ class LaifaHandler(BaseHTTPRequestHandler):
 def main() -> None:
     init_db()
     server = ThreadingHTTPServer((HOST, PORT), LaifaHandler)
-    print(f"來發咖啡點餐伺服器已啟動：")
+    print("來發咖啡點餐伺服器已啟動：")
     print(f"  顧客點餐頁面：http://localhost:{PORT}/")
     print(f"  員工接單後台：http://localhost:{PORT}/staff  （預設密碼：{STAFF_PIN}）")
     try:

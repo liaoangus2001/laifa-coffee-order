@@ -12,7 +12,8 @@ import {
   placeCustomerOrder,
   fetchCustomerOrderSnapshot,
   subscribeCustomerOrderStatus,
-  subscribeDessertBoard
+  subscribeStoreMenu,
+  getDefaultStoreMenu
 } from './order-service.js';
 
 const STORAGE_KEYS = {
@@ -25,7 +26,8 @@ const CUSTOMER_STATUS_TEXT = {
   preparing: '咖啡師製作中',
   ready: '餐點已完成・請取餐',
   completed: '已取餐完成',
-  cancelled: '訂單已取消'
+  cancelled: '訂單已取消',
+  deleted: '此訂單已由門市移除'
 };
 
 const state = {
@@ -34,8 +36,8 @@ const state = {
   customerName: '',
   activeCategory: 'all',
   searchQuery: '',
-  dessertBoard: { items: [], note: '', updatedAt: '' },
-  boardLoaded: false,
+  storeMenu: getDefaultStoreMenu(),
+  menuLoaded: false,
   cart: loadJSON(STORAGE_KEYS.CART, []),
   myOrders: loadJSON(STORAGE_KEYS.MY_ORDERS, []),
   modalItem: null,
@@ -70,6 +72,7 @@ const els = {
   submitOrderBtn: document.getElementById('submitOrderBtn'),
   mobileCartTrigger: document.getElementById('mobileCartTrigger'),
   mobileCartClose: document.getElementById('mobileCartClose'),
+  mobileCartBackdrop: document.getElementById('mobileCartBackdrop'),
   mobileCartCount: document.getElementById('mobileCartCount'),
   mobileCartTotal: document.getElementById('mobileCartTotal'),
   customizeDialog: document.getElementById('customizeDialog'),
@@ -140,23 +143,8 @@ function getCategoryName(categoryId) {
   return CATEGORIES.find((c) => c.id === categoryId)?.name ?? '';
 }
 
-function getBoardDessertItems() {
-  return (state.dessertBoard.items || []).map((it) => ({
-    id: it.id,
-    category: 'dessert',
-    name: it.name,
-    price: Number(it.price) || 0,
-    isDrink: false,
-    tag: it.tag || '',
-    description: it.description || '當日櫃檯小白板限量手作甜點。',
-    canHeat: Boolean(it.canHeat),
-    defaultHeat: it.canHeat ? '微烤加熱' : '',
-    soldOut: Boolean(it.soldOut)
-  }));
-}
-
 function getAllMenuItems() {
-  return [...MENU_ITEMS, ...getBoardDessertItems()];
+  return state.storeMenu.items || [];
 }
 
 function getMenuItem(itemId) {
@@ -322,8 +310,8 @@ function renderMenu() {
     section.className = 'menu-group';
 
     const subtitleText = isDessertGroup
-      ? state.dessertBoard.updatedAt
-        ? `依今日櫃檯小白板供應・更新於 ${state.dessertBoard.updatedAt}`
+      ? state.storeMenu.updatedAt
+        ? `依今日櫃檯小白板供應・更新於 ${state.storeMenu.updatedAt}`
         : '依當日櫃檯現場小白板供應為準'
       : group.subtitle;
 
@@ -335,17 +323,17 @@ function renderMenu() {
     `;
     section.appendChild(heading);
 
-    if (isDessertGroup && state.dessertBoard.note) {
+    if (isDessertGroup && state.storeMenu.dessertNote) {
       const banner = document.createElement('div');
       banner.className = 'whiteboard-banner';
-      banner.textContent = `今日白板公告：${state.dessertBoard.note}`;
+      banner.textContent = `今日白板公告：${state.storeMenu.dessertNote}`;
       section.appendChild(banner);
     }
 
     if (isDessertGroup && items.length === 0) {
       const emptyBox = document.createElement('div');
       emptyBox.className = 'whiteboard-empty';
-      emptyBox.innerHTML = state.boardLoaded
+      emptyBox.innerHTML = state.menuLoaded
         ? `<p>今日手作甜點以櫃檯現場小白板公告為準</p><p>目前尚未上架線上甜點品項，歡迎直接洽詢門市人員</p>`
         : `<p>正在讀取今日櫃檯甜點小白板...</p>`;
       section.appendChild(emptyBox);
@@ -769,6 +757,7 @@ async function submitOrder() {
       return {
         itemId: entry.itemId,
         name: item.name,
+        isDrink: Boolean(item.isDrink),
         qty: entry.qty,
         addons: entry.options.addons || [],
         spec: formatOptionsSummary(item, entry.options),
@@ -820,12 +809,28 @@ async function submitOrder() {
 function applyLatestOrderToLocal(target, latest) {
   if (!latest) return false;
   let changed = false;
+  if (latest.deleted && target.status !== 'deleted') {
+    target.status = 'deleted';
+    return true;
+  }
   if (latest.status && latest.status !== target.status) {
     target.status = latest.status;
     changed = true;
   }
+  if (latest.diningLabel && latest.diningLabel !== target.diningLabel) {
+    target.diningLabel = latest.diningLabel;
+    changed = true;
+  }
   if (typeof latest.isMember === 'boolean' && latest.isMember !== target.isMember) {
     target.isMember = latest.isMember;
+    changed = true;
+  }
+  if (Array.isArray(latest.items) && JSON.stringify(latest.items) !== JSON.stringify(target.items)) {
+    target.items = latest.items;
+    changed = true;
+  }
+  if (latest.note !== undefined && latest.note !== target.note) {
+    target.note = latest.note;
     changed = true;
   }
   if (latest.totals && JSON.stringify(latest.totals) !== JSON.stringify(target.totals)) {
@@ -1024,8 +1029,14 @@ function escapeHtml(str) {
     .replaceAll("'", '&#39;');
 }
 
+function openMobileCart() {
+  els.orderPanel.classList.add('is-mobile-open');
+  els.mobileCartBackdrop?.classList.remove('is-hidden');
+}
+
 function closeMobileCart() {
   els.orderPanel.classList.remove('is-mobile-open');
+  els.mobileCartBackdrop?.classList.add('is-hidden');
 }
 
 function bindDialogBackdropClose(dialog) {
@@ -1167,10 +1178,15 @@ function initEvents() {
 
   // 行動版點餐單抽屜切換
   els.mobileCartTrigger.addEventListener('click', () => {
-    els.orderPanel.classList.toggle('is-mobile-open');
+    if (els.orderPanel.classList.contains('is-mobile-open')) {
+      closeMobileCart();
+    } else {
+      openMobileCart();
+    }
   });
 
   els.mobileCartClose.addEventListener('click', closeMobileCart);
+  els.mobileCartBackdrop?.addEventListener('click', closeMobileCart);
 
   bindDialogBackdropClose(els.customizeDialog);
   bindDialogBackdropClose(els.receiptDialog);
@@ -1183,11 +1199,10 @@ function init() {
   renderMenu();
   renderCart();
 
-  // 即時訂閱今日甜點小白板
-  subscribeDessertBoard((board) => {
-    state.dessertBoard = board || { items: [], note: '', updatedAt: '' };
-    state.boardLoaded = true;
-    // 若點餐單內有已從白板移除的品項，仍於送出前提醒，並即時重繪菜單與金額
+  // 即時訂閱門市全菜單與今日甜點小白板
+  subscribeStoreMenu((menu) => {
+    state.storeMenu = menu || getDefaultStoreMenu();
+    state.menuLoaded = true;
     renderMenu();
     renderCart();
   });
