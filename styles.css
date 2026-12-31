@@ -54,6 +54,10 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
+body:has(dialog[open]) {
+  overflow: hidden;
+}
+
 /* 確保所有表單元素與按鈕皆嚴格使用標楷體 */
 button,
 input,
@@ -900,8 +904,8 @@ button:disabled {
   background: transparent;
   max-width: min(520px, calc(100vw - 24px));
   width: 100%;
-  max-height: calc(100vh - 24px);
-  max-height: calc(100dvh - 24px);
+  max-height: 82vh;
+  max-height: min(calc(100svh - 36px), calc(100dvh - 24px));
   margin: auto;
   overflow: visible;
 }
@@ -918,8 +922,8 @@ button:disabled {
   box-shadow: var(--shadow-modal);
   display: flex;
   flex-direction: column;
-  max-height: calc(100vh - 24px);
-  max-height: calc(100dvh - 24px);
+  max-height: 82vh;
+  max-height: min(calc(100svh - 36px), calc(100dvh - 24px));
   overflow: hidden;
 }
 
@@ -1193,9 +1197,10 @@ button:disabled {
   justify-content: flex-end;
 }
 
-/* 歷史訂單 */
+/* 歷史訂單（沿用 .modal-card 的安全視窗高度上限，避免被手機工具列遮擋） */
 .history-card {
-  max-height: 82vh;
+  max-height: 80vh;
+  max-height: min(calc(100svh - 36px), calc(100dvh - 24px));
 }
 
 .history-list {
@@ -1307,8 +1312,8 @@ button:disabled {
     right: 0;
     bottom: 0;
     top: auto;
-    max-height: 82vh;
-    max-height: 82dvh;
+    max-height: 76vh;
+    max-height: min(calc(100svh - 56px), calc(100dvh - 48px));
     z-index: 48;
     border-radius: 12px 12px 0 0;
     border-bottom: 0;
@@ -1480,6 +1485,40 @@ button:disabled {
 
   .receipt-actions button {
     flex: 1 1 120px;
+  }
+
+  /* 手機版彈窗：精簡頁首高度並預留上下安全距離，確保底部按鈕永遠完整露出 */
+  .modal-dialog {
+    max-width: calc(100vw - 20px);
+    max-height: 70vh;
+    max-height: min(calc(100svh - 72px), calc(100dvh - 56px));
+  }
+
+  .modal-card {
+    max-height: 70vh;
+    max-height: min(calc(100svh - 72px), calc(100dvh - 56px));
+  }
+
+  .modal-header {
+    padding: 12px 14px 10px;
+  }
+
+  .modal-category,
+  .modal-desc {
+    display: none;
+  }
+
+  .modal-title {
+    font-size: 1.12rem;
+  }
+
+  .modal-body {
+    padding: 12px 14px;
+    gap: 12px;
+  }
+
+  .modal-footer {
+    padding: 10px 14px;
   }
 }
 

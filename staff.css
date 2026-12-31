@@ -4,6 +4,7 @@
 
 .staff-login-screen {
   min-height: 100vh;
+  min-height: 100svh;
   display: grid;
   place-items: center;
   padding: 24px;
@@ -496,11 +497,12 @@
 }
 
 .board-dialog {
-  max-width: min(680px, calc(100vw - 24px));
+  max-width: min(680px, calc(100vw - 20px));
 }
 
 .board-card {
-  max-height: 88vh;
+  max-height: 82vh;
+  max-height: min(calc(100svh - 36px), calc(100dvh - 24px));
 }
 
 .board-body {
@@ -842,5 +844,11 @@
 
   .ticket-main-btn {
     flex: 1 1 100%;
+  }
+
+  /* 覆蓋 .board-card，確保手機上與一般彈窗一致，底部「儲存並發布」按鈕永不被 Safari 工具列擋住 */
+  .board-card {
+    max-height: 70vh;
+    max-height: min(calc(100svh - 72px), calc(100dvh - 56px));
   }
 }
