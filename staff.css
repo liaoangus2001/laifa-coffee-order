@@ -1,0 +1,497 @@
+/* ==========================================================================
+   來發咖啡｜員工接單系統專用樣式（延續標楷體與乾淨俐落設計）
+   ========================================================================== */
+
+.staff-login-screen {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: var(--bg-page);
+}
+
+.login-card {
+  width: 100%;
+  max-width: 420px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  padding: 28px 28px 24px;
+  box-shadow: var(--shadow-soft);
+}
+
+.login-brand {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding-bottom: 18px;
+  margin-bottom: 20px;
+  border-bottom: 1px solid var(--border-base);
+}
+
+.login-title {
+  margin: 0;
+  font-size: 1.35rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+
+.login-subtitle {
+  margin: 3px 0 0;
+  font-size: 0.8rem;
+  color: var(--ink-muted);
+  letter-spacing: 0.08em;
+}
+
+.login-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.login-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.login-label {
+  font-size: 0.98rem;
+  font-weight: 700;
+}
+
+.pin-input {
+  height: 44px;
+  padding: 0 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  font-size: 1.15rem;
+  letter-spacing: 0.24em;
+  background: var(--bg-surface);
+}
+
+.pin-input--text {
+  font-size: 1rem;
+  letter-spacing: 0.02em;
+}
+
+.login-error {
+  margin: 0;
+  color: var(--accent-seal);
+  font-size: 0.9rem;
+}
+
+.login-submit-btn {
+  margin-top: 4px;
+  height: 44px;
+}
+
+.login-hint {
+  margin: 16px 0 0;
+  font-size: 0.84rem;
+  color: var(--ink-muted);
+  text-align: center;
+}
+
+/* ==========================================================================
+   員工頁首狀態列與營運統計
+   ========================================================================== */
+
+.conn-indicator {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--border-base);
+  border-radius: var(--radius-sm);
+  background: var(--bg-page);
+  font-size: 0.9rem;
+}
+
+.conn-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--ink-muted);
+}
+
+.conn-indicator.is-online .conn-dot {
+  background: var(--accent-discount);
+}
+
+.conn-indicator.is-offline .conn-dot {
+  background: var(--accent-seal);
+}
+
+.staff-stats-bar {
+  justify-content: flex-start;
+  gap: 24px;
+}
+
+.stat-pill {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 0.92rem;
+  color: var(--ink-secondary);
+}
+
+.stat-num {
+  font-size: 1.15rem;
+  color: var(--ink-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.stat-num--alert {
+  color: var(--accent-seal);
+}
+
+.stat-num--ready {
+  color: var(--accent-discount);
+}
+
+/* ==========================================================================
+   主工作區與狀態頁籤
+   ========================================================================== */
+
+.staff-workspace {
+  max-width: 1320px;
+  margin: 0 auto;
+  padding: 22px 24px 48px;
+}
+
+.staff-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding-bottom: 16px;
+  margin-bottom: 20px;
+  border-bottom: 1px solid var(--border-base);
+}
+
+.tab-count {
+  display: inline-block;
+  margin-left: 4px;
+  font-size: 0.85rem;
+  opacity: 0.85;
+  font-variant-numeric: tabular-nums;
+}
+
+.staff-clock {
+  font-size: 0.95rem;
+  color: var(--ink-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ==========================================================================
+   訂單卡片牆（KDS 出餐工單）
+   ========================================================================== */
+
+.orders-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+  gap: 18px;
+  align-items: start;
+}
+
+.orders-empty {
+  grid-column: 1 / -1;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-base);
+  border-radius: var(--radius-sm);
+  padding: 64px 20px;
+  text-align: center;
+  color: var(--ink-muted);
+  font-size: 1.05rem;
+}
+
+.ticket-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-base);
+  border-top: 4px solid var(--ink-primary);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-soft);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+
+.ticket-card.is-pending {
+  border-color: var(--accent-seal);
+  border-top-width: 4px;
+}
+
+.ticket-card.is-preparing {
+  border-top-color: var(--accent-coffee);
+}
+
+.ticket-card.is-ready {
+  border-top-color: var(--accent-discount);
+}
+
+.ticket-card.is-completed,
+.ticket-card.is-cancelled {
+  opacity: 0.82;
+  border-top-color: var(--ink-muted);
+}
+
+.ticket-card.is-flash {
+  animation: ticketFlash 1.2s ease;
+}
+
+@keyframes ticketFlash {
+  0% {
+    box-shadow: 0 0 0 4px rgba(155, 44, 44, 0.35);
+  }
+  100% {
+    box-shadow: var(--shadow-soft);
+  }
+}
+
+.ticket-header {
+  padding: 14px 16px 12px;
+  border-bottom: 1px dashed var(--border-base);
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.ticket-no {
+  margin: 0;
+  font-size: 1.45rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  line-height: 1.15;
+}
+
+.ticket-dining {
+  margin: 4px 0 0;
+  font-size: 0.96rem;
+  font-weight: 700;
+  color: var(--ink-primary);
+}
+
+.ticket-header-right {
+  text-align: right;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+}
+
+.status-badge {
+  display: inline-block;
+  padding: 2px 9px;
+  border-radius: 2px;
+  font-size: 0.84rem;
+  font-weight: 700;
+  border: 1px solid currentColor;
+}
+
+.status-badge--pending {
+  color: var(--accent-seal);
+  background: #fdf2f2;
+}
+
+.status-badge--preparing {
+  color: var(--accent-coffee);
+  background: #faf4ef;
+}
+
+.status-badge--ready {
+  color: var(--accent-discount);
+  background: #f1f7f2;
+}
+
+.status-badge--completed {
+  color: var(--ink-secondary);
+  background: var(--bg-subtle);
+}
+
+.status-badge--cancelled {
+  color: var(--ink-muted);
+  background: var(--bg-subtle);
+  text-decoration: line-through;
+}
+
+.ticket-time {
+  font-size: 0.82rem;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.ticket-body {
+  padding: 12px 16px;
+}
+
+.ticket-items {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.ticket-item {
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border-light);
+}
+
+.ticket-item:last-child {
+  border-bottom: 0;
+}
+
+.ticket-item-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ticket-item-name {
+  font-size: 1.05rem;
+  font-weight: 700;
+}
+
+.ticket-item-qty {
+  font-size: 1.08rem;
+  font-weight: 700;
+  color: var(--accent-seal);
+  white-space: nowrap;
+}
+
+.ticket-item-spec {
+  margin: 3px 0 0;
+  font-size: 0.92rem;
+  color: var(--ink-primary);
+  background: var(--bg-subtle);
+  display: inline-block;
+  padding: 1px 7px;
+  border-radius: 2px;
+}
+
+.ticket-item-note {
+  margin: 4px 0 0;
+  font-size: 0.88rem;
+  color: var(--accent-coffee);
+  font-weight: 700;
+}
+
+.ticket-order-note {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border-left: 3px solid var(--accent-seal);
+  background: #fdf8f5;
+  font-size: 0.9rem;
+  color: var(--ink-primary);
+}
+
+.ticket-summary {
+  padding: 10px 16px;
+  border-top: 1px dashed var(--border-base);
+  background: var(--bg-page);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 0.92rem;
+  color: var(--ink-secondary);
+}
+
+.ticket-total {
+  font-size: 1.12rem;
+  font-weight: 700;
+  color: var(--ink-primary);
+}
+
+.ticket-actions {
+  padding: 12px 16px;
+  border-top: 1px solid var(--border-base);
+  background: var(--bg-subtle);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ticket-main-btn {
+  flex: 1 1 auto;
+  padding: 9px 14px;
+  font-size: 0.96rem;
+}
+
+.ticket-main-btn--accept {
+  background: var(--accent-seal);
+  border-color: var(--accent-seal);
+}
+
+.ticket-main-btn--accept:hover {
+  background: #7f2222;
+}
+
+.ticket-main-btn--ready {
+  background: var(--accent-discount);
+  border-color: var(--accent-discount);
+}
+
+.ticket-main-btn--ready:hover {
+  background: #23492c;
+}
+
+.ticket-sub-btn {
+  padding: 8px 11px;
+  font-size: 0.88rem;
+}
+
+.ticket-cancel-btn {
+  border: 1px solid var(--border-base);
+  background: var(--bg-surface);
+  color: var(--ink-muted);
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  font-size: 0.86rem;
+}
+
+.ticket-cancel-btn:hover {
+  border-color: var(--accent-seal);
+  color: var(--accent-seal);
+}
+
+/* ==========================================================================
+   單張工作單列印樣式
+   ========================================================================== */
+
+.print-ticket-root {
+  display: none;
+}
+
+@media print {
+  body * {
+    visibility: hidden;
+  }
+
+  .print-ticket-root,
+  .print-ticket-root * {
+    visibility: visible;
+  }
+
+  .print-ticket-root {
+    display: block;
+    position: fixed;
+    inset: 0;
+    padding: 16px;
+    background: #fff;
+  }
+}
+
+@media (max-width: 680px) {
+  .staff-workspace {
+    padding: 16px;
+  }
+
+  .orders-grid {
+    grid-template-columns: 1fr;
+  }
+}

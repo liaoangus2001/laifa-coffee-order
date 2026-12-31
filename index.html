@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>來發咖啡｜點餐系統 LAIFA Coffee</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=LXGW+WenKai+TC:wght@400;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- 頂部品牌與點餐設定列 -->
+    <header class="site-header">
+      <div class="header-inner">
+        <div class="brand">
+          <span class="brand-seal" aria-hidden="true">來發</span>
+          <div class="brand-text">
+            <h1 class="brand-title">來發咖啡</h1>
+            <p class="brand-subtitle">LAIFA COFFEE・自家烘焙・手作甜點</p>
+          </div>
+        </div>
+
+        <div class="header-controls">
+          <div class="dining-switch" role="radiogroup" aria-label="用餐方式">
+            <button type="button" class="switch-btn is-active" data-mode="dine-in" role="radio" aria-checked="true">
+              內用
+            </button>
+            <button type="button" class="switch-btn" data-mode="takeout" role="radio" aria-checked="false">
+              外帶<span class="discount-pill">飲品折 20</span>
+            </button>
+          </div>
+
+          <div class="table-field" id="tableField">
+            <label for="tableSelect" class="field-label">桌號</label>
+            <select id="tableSelect" class="select-control" aria-label="選擇內用桌號">
+              <option value="A1">A1 窗邊</option>
+              <option value="A2">A2 窗邊</option>
+              <option value="A3">A3 雙人</option>
+              <option value="A4">A4 雙人</option>
+              <option value="B1">B1 四人</option>
+              <option value="B2">B2 長桌</option>
+              <option value="吧台 1">吧台 1</option>
+              <option value="吧台 2">吧台 2</option>
+            </select>
+          </div>
+
+          <div class="table-field is-hidden" id="customerField">
+            <label for="customerName" class="field-label">取餐稱呼</label>
+            <input
+              id="customerName"
+              type="text"
+              class="text-control"
+              placeholder="例如：陳小姐"
+              maxlength="16"
+              autocomplete="name"
+            />
+          </div>
+
+          <button type="button" class="ghost-btn is-hidden" id="historyBtn" aria-label="檢視我的訂單進度">
+            我的訂單 <span class="count-badge" id="historyCount">0</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- 門市規範提示列 -->
+      <div class="notice-bar">
+        <div class="notice-inner">
+          <span id="diningNotice">內用低消為每人一杯飲品，不收服務費；甜點每日限量，售完為止。</span>
+          <label class="member-toggle">
+            <input type="checkbox" id="memberCheckbox" />
+            <span>來發會員優惠（全品項每件折 10 元）</span>
+          </label>
+        </div>
+      </div>
+    </header>
+
+    <!-- 主內容：左側菜單 ＋ 右側點餐單 -->
+    <main class="workspace">
+      <section class="menu-section" aria-label="菜單品項">
+        <!-- 分類頁籤與搜尋 -->
+        <div class="menu-toolbar">
+          <nav class="category-tabs" id="categoryTabs" aria-label="餐點分類"></nav>
+          <div class="search-box">
+            <input
+              type="search"
+              id="searchInput"
+              class="search-input"
+              placeholder="搜尋品項或風味（如：肉桂、檸檬）"
+              aria-label="搜尋菜單品項"
+            />
+            <button type="button" class="search-clear is-hidden" id="searchClear" aria-label="清除搜尋">✕</button>
+          </div>
+        </div>
+
+        <!-- 菜單列表容器 -->
+        <div id="menuContainer" class="menu-container"></div>
+      </section>
+
+      <!-- 右側固定點餐單 -->
+      <aside class="order-panel" id="orderPanel" aria-label="目前點餐單">
+        <div class="panel-header">
+          <div>
+            <h2 class="panel-title">點餐單</h2>
+            <p class="panel-meta" id="panelMeta">內用・桌號 A1</p>
+          </div>
+          <div class="panel-header-actions">
+            <button type="button" class="text-link-btn" id="clearCartBtn" disabled>清空</button>
+            <button type="button" class="icon-close-btn mobile-only-close" id="mobileCartClose" aria-label="收合點餐單">✕</button>
+          </div>
+        </div>
+
+        <div class="cart-list" id="cartList">
+          <!-- 由 JS 渲染 -->
+        </div>
+
+        <div class="panel-footer">
+          <div class="summary-rows" id="summaryRows">
+            <div class="summary-row">
+              <span>小計</span>
+              <span class="price-num" id="subtotalAmount">$0</span>
+            </div>
+            <div class="summary-row summary-discount is-hidden" id="takeoutDiscountRow">
+              <span>外帶飲品折抵</span>
+              <span class="price-num" id="takeoutDiscountAmount">-$0</span>
+            </div>
+            <div class="summary-row summary-discount is-hidden" id="memberDiscountRow">
+              <span>來發會員優惠</span>
+              <span class="price-num" id="memberDiscountAmount">-$0</span>
+            </div>
+            <div class="summary-divider"></div>
+            <div class="summary-row summary-total">
+              <span>應付總計</span>
+              <span class="price-num" id="totalAmount">$0</span>
+            </div>
+          </div>
+
+          <p class="min-spend-hint is-hidden" id="minSpendHint" role="status"></p>
+
+          <div class="order-note-wrap">
+            <label for="orderNote" class="sr-only">整筆訂單備註</label>
+            <input
+              type="text"
+              id="orderNote"
+              class="order-note-input"
+              placeholder="整筆訂單備註（例：餐點一起上、需提袋）"
+              maxlength="60"
+            />
+          </div>
+
+          <button type="button" class="primary-btn submit-btn" id="submitOrderBtn" disabled>
+            確認送出點餐
+          </button>
+        </div>
+      </aside>
+    </main>
+
+    <!-- 行動版底部點餐條 -->
+    <div class="mobile-cart-bar" id="mobileCartBar">
+      <button type="button" class="mobile-cart-trigger" id="mobileCartTrigger">
+        <span class="mobile-cart-left">
+          <span class="mobile-cart-badge" id="mobileCartCount">0</span>
+          <span>檢視點餐單</span>
+        </span>
+        <span class="mobile-cart-total price-num" id="mobileCartTotal">$0</span>
+      </button>
+    </div>
+  </div>
+
+  <!-- 品項客製化 Dialog -->
+  <dialog id="customizeDialog" class="modal-dialog" aria-labelledby="customDialogTitle">
+    <form method="dialog" class="modal-card" id="customizeForm">
+      <div class="modal-header">
+        <div>
+          <span class="modal-category" id="customDialogCategory"></span>
+          <h3 class="modal-title" id="customDialogTitle"></h3>
+          <p class="modal-desc" id="customDialogDesc"></p>
+        </div>
+        <button type="button" class="icon-close-btn" data-close-dialog aria-label="關閉視窗">✕</button>
+      </div>
+
+      <div class="modal-body" id="customOptionsBody">
+        <!-- 動態渲染冷熱、冰量、甜度、加料、加熱選項 -->
+      </div>
+
+      <div class="modal-note-section">
+        <label for="itemNoteInput" class="option-group-label">單品備註</label>
+        <input
+          type="text"
+          id="itemNoteInput"
+          class="text-control full-width"
+          placeholder="例如：肉桂粉另放、咖啡濃一點"
+          maxlength="40"
+        />
+      </div>
+
+      <div class="modal-footer">
+        <div class="qty-stepper" aria-label="數量調整">
+          <button type="button" class="qty-btn" id="modalQtyMinus" aria-label="減少數量">－</button>
+          <span class="qty-value" id="modalQtyValue">1</span>
+          <button type="button" class="qty-btn" id="modalQtyPlus" aria-label="增加數量">＋</button>
+        </div>
+        <button type="submit" class="primary-btn modal-submit-btn" id="modalConfirmBtn">
+          加入點餐單・$0
+        </button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- 訂單完成與單據 Dialog -->
+  <dialog id="receiptDialog" class="modal-dialog" aria-labelledby="receiptTitle">
+    <div class="modal-card receipt-card">
+      <div class="modal-header receipt-header">
+        <div>
+          <span class="receipt-status">點餐已送出</span>
+          <h3 class="modal-title" id="receiptTitle">取餐單據</h3>
+        </div>
+        <button type="button" class="icon-close-btn" data-close-dialog aria-label="關閉視窗">✕</button>
+      </div>
+
+      <div class="receipt-paper" id="receiptContent">
+        <!-- 由 JS 渲染收據 -->
+      </div>
+
+      <div class="modal-footer receipt-actions">
+        <button type="button" class="secondary-btn" id="copyReceiptBtn">複製文字</button>
+        <button type="button" class="secondary-btn" id="printReceiptBtn">列印單據</button>
+        <button type="button" class="primary-btn" id="newOrderBtn">完成並開始下一單</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- 我的訂單進度 Dialog（僅顯示本裝置已送出的訂單） -->
+  <dialog id="historyDialog" class="modal-dialog" aria-labelledby="historyTitle">
+    <div class="modal-card history-card">
+      <div class="modal-header">
+        <div>
+          <span class="modal-category">LAIFA COFFEE</span>
+          <h3 class="modal-title" id="historyTitle">我的訂單進度</h3>
+        </div>
+        <button type="button" class="icon-close-btn" data-close-dialog aria-label="關閉視窗">✕</button>
+      </div>
+
+      <div class="modal-body history-list" id="historyList">
+        <!-- 由 JS 渲染本裝置訂單與即時進度 -->
+      </div>
+
+      <div class="modal-footer history-footer">
+        <button type="button" class="text-link-btn" id="clearHistoryBtn">清除本機紀錄</button>
+        <button type="button" class="secondary-btn" data-close-dialog>關閉</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- 即時輕提示 Toast -->
+  <div class="toast" id="toast" role="status" aria-live="polite" aria-atomic="true"></div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

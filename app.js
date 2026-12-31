@@ -1,0 +1,1133 @@
+import {
+  CATEGORIES,
+  MENU_ITEMS,
+  TEMP_LABELS,
+  ICE_OPTIONS,
+  SUGAR_OPTIONS,
+  DRINK_ADDONS,
+  DESSERT_HEAT_OPTIONS,
+  TAKEOUT_DRINK_DISCOUNT,
+  MEMBER_ITEM_DISCOUNT
+} from './menu-data.js';
+import {
+  placeCustomerOrder,
+  fetchCustomerOrderStatus,
+  subscribeCustomerOrderStatus
+} from './order-service.js';
+
+const STORAGE_KEYS = {
+  CART: 'laifa_order_cart_v1',
+  MY_ORDERS: 'laifa_customer_orders_v1'
+};
+
+const CUSTOMER_STATUS_TEXT = {
+  pending: '等待櫃檯接單中',
+  preparing: '咖啡師製作中',
+  ready: '餐點已完成・請取餐',
+  completed: '已取餐完成',
+  cancelled: '訂單已取消'
+};
+
+const state = {
+  diningMode: 'dine-in', // 'dine-in' | 'takeout'
+  tableNo: 'A1',
+  customerName: '',
+  isMember: false,
+  activeCategory: 'all',
+  searchQuery: '',
+  cart: loadJSON(STORAGE_KEYS.CART, []),
+  myOrders: loadJSON(STORAGE_KEYS.MY_ORDERS, []),
+  modalItem: null,
+  editingCartKey: null,
+  modalQty: 1,
+  lastReceipt: null,
+  isSubmitting: false,
+  unsubscribeStatus: null
+};
+
+const els = {
+  switchBtns: document.querySelectorAll('.switch-btn'),
+  tableField: document.getElementById('tableField'),
+  tableSelect: document.getElementById('tableSelect'),
+  customerField: document.getElementById('customerField'),
+  customerName: document.getElementById('customerName'),
+  diningNotice: document.getElementById('diningNotice'),
+  memberCheckbox: document.getElementById('memberCheckbox'),
+  categoryTabs: document.getElementById('categoryTabs'),
+  searchInput: document.getElementById('searchInput'),
+  searchClear: document.getElementById('searchClear'),
+  menuContainer: document.getElementById('menuContainer'),
+  orderPanel: document.getElementById('orderPanel'),
+  panelMeta: document.getElementById('panelMeta'),
+  cartList: document.getElementById('cartList'),
+  clearCartBtn: document.getElementById('clearCartBtn'),
+  subtotalAmount: document.getElementById('subtotalAmount'),
+  takeoutDiscountRow: document.getElementById('takeoutDiscountRow'),
+  takeoutDiscountAmount: document.getElementById('takeoutDiscountAmount'),
+  memberDiscountRow: document.getElementById('memberDiscountRow'),
+  memberDiscountAmount: document.getElementById('memberDiscountAmount'),
+  totalAmount: document.getElementById('totalAmount'),
+  minSpendHint: document.getElementById('minSpendHint'),
+  orderNote: document.getElementById('orderNote'),
+  submitOrderBtn: document.getElementById('submitOrderBtn'),
+  mobileCartTrigger: document.getElementById('mobileCartTrigger'),
+  mobileCartClose: document.getElementById('mobileCartClose'),
+  mobileCartCount: document.getElementById('mobileCartCount'),
+  mobileCartTotal: document.getElementById('mobileCartTotal'),
+  customizeDialog: document.getElementById('customizeDialog'),
+  customizeForm: document.getElementById('customizeForm'),
+  customDialogCategory: document.getElementById('customDialogCategory'),
+  customDialogTitle: document.getElementById('customDialogTitle'),
+  customDialogDesc: document.getElementById('customDialogDesc'),
+  customOptionsBody: document.getElementById('customOptionsBody'),
+  itemNoteInput: document.getElementById('itemNoteInput'),
+  modalQtyMinus: document.getElementById('modalQtyMinus'),
+  modalQtyValue: document.getElementById('modalQtyValue'),
+  modalQtyPlus: document.getElementById('modalQtyPlus'),
+  modalConfirmBtn: document.getElementById('modalConfirmBtn'),
+  receiptDialog: document.getElementById('receiptDialog'),
+  receiptContent: document.getElementById('receiptContent'),
+  copyReceiptBtn: document.getElementById('copyReceiptBtn'),
+  printReceiptBtn: document.getElementById('printReceiptBtn'),
+  newOrderBtn: document.getElementById('newOrderBtn'),
+  historyBtn: document.getElementById('historyBtn'),
+  historyCount: document.getElementById('historyCount'),
+  historyDialog: document.getElementById('historyDialog'),
+  historyList: document.getElementById('historyList'),
+  clearHistoryBtn: document.getElementById('clearHistoryBtn'),
+  toast: document.getElementById('toast')
+};
+
+let toastTimer = null;
+
+function loadJSON(key, fallback) {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function saveCart() {
+  try {
+    localStorage.setItem(STORAGE_KEYS.CART, JSON.stringify(state.cart));
+  } catch {
+    // 忽略隱私模式或儲存空間限制
+  }
+}
+
+function saveMyOrders() {
+  try {
+    localStorage.setItem(STORAGE_KEYS.MY_ORDERS, JSON.stringify(state.myOrders.slice(0, 20)));
+  } catch {
+    // 忽略儲存空間限制
+  }
+}
+
+function formatPrice(num) {
+  return `$${Math.max(0, num)}`;
+}
+
+function showToast(message) {
+  els.toast.textContent = message;
+  els.toast.classList.add('is-visible');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    els.toast.classList.remove('is-visible');
+  }, 2000);
+}
+
+function getCategoryName(categoryId) {
+  return CATEGORIES.find((c) => c.id === categoryId)?.name ?? '';
+}
+
+function getMenuItem(itemId) {
+  return MENU_ITEMS.find((item) => item.id === itemId);
+}
+
+function getUnitDisplayPrice(item) {
+  if (state.diningMode === 'takeout' && item.isDrink) {
+    return Math.max(0, item.price - TAKEOUT_DRINK_DISCOUNT);
+  }
+  return item.price;
+}
+
+function buildCartKey(itemId, options, note) {
+  const addonsKey = [...(options.addons || [])].sort().join(',');
+  return [
+    itemId,
+    options.temp || '',
+    options.ice || '',
+    options.sugar || '',
+    options.heat || '',
+    addonsKey,
+    (note || '').trim()
+  ].join('|');
+}
+
+function getDefaultOptions(item) {
+  if (item.isDrink) {
+    const temp = item.defaultTemp || item.temps[0];
+    let ice = '';
+    if (temp === 'iced') {
+      ice = item.iceAdjustable ? '少冰' : (item.fixedIceLabel || '固定冰量');
+    }
+    const sugar =
+      item.sugarMode === 'fixed'
+        ? item.fixedSugarLabel || '甜度固定'
+        : item.defaultSugar || '無糖';
+    return { temp, ice, sugar, addons: [] };
+  }
+  return {
+    heat: item.canHeat ? item.defaultHeat || '微烤加熱' : ''
+  };
+}
+
+function formatOptionsSummary(item, options) {
+  const parts = [];
+  if (item.isDrink) {
+    if (options.temp) parts.push(TEMP_LABELS[options.temp] || options.temp);
+    if (options.temp === 'iced' && options.ice) parts.push(options.ice);
+    if (options.sugar) parts.push(options.sugar);
+    if (options.addons?.length) {
+      const addonNames = options.addons
+        .map((id) => DRINK_ADDONS.find((a) => a.id === id)?.label)
+        .filter(Boolean);
+      parts.push(...addonNames);
+    }
+  } else if (options.heat) {
+    parts.push(options.heat);
+  }
+  return parts.join('・');
+}
+
+function getAddonsTotal(addons = []) {
+  return addons.reduce((sum, id) => {
+    const addon = DRINK_ADDONS.find((a) => a.id === id);
+    return sum + (addon ? addon.price : 0);
+  }, 0);
+}
+
+function calculateTotals() {
+  let subtotal = 0;
+  let takeoutDiscount = 0;
+  let memberDiscount = 0;
+  let totalQty = 0;
+  let drinkQty = 0;
+
+  for (const entry of state.cart) {
+    const item = getMenuItem(entry.itemId);
+    if (!item) continue;
+    const unitBase = item.price + getAddonsTotal(entry.options.addons);
+    subtotal += unitBase * entry.qty;
+    totalQty += entry.qty;
+    if (item.isDrink) {
+      drinkQty += entry.qty;
+      if (state.diningMode === 'takeout') {
+        takeoutDiscount += TAKEOUT_DRINK_DISCOUNT * entry.qty;
+      }
+    }
+    if (state.isMember) {
+      memberDiscount += MEMBER_ITEM_DISCOUNT * entry.qty;
+    }
+  }
+
+  const total = Math.max(0, subtotal - takeoutDiscount - memberDiscount);
+  return { subtotal, takeoutDiscount, memberDiscount, total, totalQty, drinkQty };
+}
+
+/* ==========================================================================
+   渲染：分類頁籤與菜單列表
+   ========================================================================== */
+
+function renderCategoryTabs() {
+  els.categoryTabs.innerHTML = '';
+  for (const cat of CATEGORIES) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `category-tab${state.activeCategory === cat.id ? ' is-active' : ''}`;
+    btn.textContent = cat.name;
+    btn.setAttribute('aria-pressed', String(state.activeCategory === cat.id));
+    btn.addEventListener('click', () => {
+      state.activeCategory = cat.id;
+      renderCategoryTabs();
+      renderMenu();
+    });
+    els.categoryTabs.appendChild(btn);
+  }
+}
+
+function filterItems() {
+  const q = state.searchQuery.trim().toLowerCase();
+  return MENU_ITEMS.filter((item) => {
+    if (q) {
+      const haystack = `${item.name} ${item.description} ${item.tag} ${getCategoryName(item.category)}`.toLowerCase();
+      return haystack.includes(q);
+    }
+    return state.activeCategory === 'all' || item.category === state.activeCategory;
+  });
+}
+
+function buildSpecLine(item) {
+  if (item.isDrink) {
+    const tempText = item.temps.map((t) => TEMP_LABELS[t]).join('／');
+    const sugarText = item.sugarMode === 'fixed' ? item.fixedSugarLabel : '甜度可調';
+    return `${tempText}・${sugarText}`;
+  }
+  return item.canHeat ? '每日限量・可微烤加熱' : '每日限量・冷藏供應';
+}
+
+function renderMenu() {
+  const filtered = filterItems();
+  els.menuContainer.innerHTML = '';
+
+  if (filtered.length === 0) {
+    els.menuContainer.innerHTML = `
+      <div class="empty-menu">
+        <p>找不到符合「${escapeHtml(state.searchQuery)}」的品項</p>
+        <p>可嘗試搜尋：拿鐵、西西里、抹茶、肉桂捲、生起司</p>
+      </div>
+    `;
+    return;
+  }
+
+  const isSearching = Boolean(state.searchQuery.trim());
+  const groupsToShow =
+    isSearching || state.activeCategory === 'all'
+      ? CATEGORIES.filter((c) => c.id !== 'all')
+      : CATEGORIES.filter((c) => c.id === state.activeCategory);
+
+  for (const group of groupsToShow) {
+    const items = filtered.filter((item) => item.category === group.id);
+    if (items.length === 0) continue;
+
+    const section = document.createElement('section');
+    section.className = 'menu-group';
+
+    const heading = document.createElement('div');
+    heading.className = 'group-heading';
+    heading.innerHTML = `
+      <h2 class="group-title">${escapeHtml(group.name)}</h2>
+      <span class="group-subtitle">${escapeHtml(group.subtitle)}</span>
+    `;
+    section.appendChild(heading);
+
+    const grid = document.createElement('div');
+    grid.className = 'menu-grid';
+
+    for (const item of items) {
+      grid.appendChild(createMenuCard(item));
+    }
+
+    section.appendChild(grid);
+    els.menuContainer.appendChild(section);
+  }
+}
+
+function createMenuCard(item) {
+  const card = document.createElement('article');
+  card.className = 'menu-card';
+
+  const displayPrice = getUnitDisplayPrice(item);
+  const showDiscounted = state.diningMode === 'takeout' && item.isDrink;
+  const tagClass = item.tag === '招牌' || item.tag === '人氣' || item.tag === '限量' ? 'item-tag' : 'item-tag item-tag--subtle';
+
+  card.innerHTML = `
+    <div>
+      <div class="card-top">
+        <div class="card-title-wrap">
+          <h3 class="card-title">${escapeHtml(item.name)}</h3>
+          ${item.tag ? `<span class="${tagClass}">${escapeHtml(item.tag)}</span>` : ''}
+        </div>
+        <div class="card-price-block">
+          ${showDiscounted ? `<span class="card-price-orig price-num">${formatPrice(item.price)}</span>` : ''}
+          <span class="card-price price-num">${formatPrice(displayPrice)}</span>
+        </div>
+      </div>
+      <p class="card-desc">${escapeHtml(item.description)}</p>
+    </div>
+    <div class="card-bottom">
+      <span class="card-specs">${escapeHtml(buildSpecLine(item))}</span>
+      <div class="card-actions">
+        ${!item.isDrink && !item.canHeat ? '<button type="button" class="quick-add-btn" data-action="quick">＋直接加</button>' : ''}
+        <button type="button" class="add-btn" data-action="customize">${item.isDrink || item.canHeat ? '選擇規格' : '備註／數量'}</button>
+      </div>
+    </div>
+  `;
+
+  card.querySelector('[data-action="customize"]').addEventListener('click', () => {
+    openCustomizeDialog(item);
+  });
+
+  const quickBtn = card.querySelector('[data-action="quick"]');
+  if (quickBtn) {
+    quickBtn.addEventListener('click', () => {
+      addOrUpdateCartItem(item, getDefaultOptions(item), '', 1);
+      showToast(`已加入「${item.name}」`);
+    });
+  }
+
+  return card;
+}
+
+/* ==========================================================================
+   渲染：點餐單與金額計算
+   ========================================================================== */
+
+function renderHeaderMeta() {
+  if (state.diningMode === 'dine-in') {
+    els.tableField.classList.remove('is-hidden');
+    els.customerField.classList.add('is-hidden');
+    els.diningNotice.textContent = '內用低消為每人一杯飲品，不收服務費；甜點每日限量，售完為止。';
+    els.panelMeta.textContent = `內用・桌號 ${state.tableNo}`;
+  } else {
+    els.tableField.classList.add('is-hidden');
+    els.customerField.classList.remove('is-hidden');
+    els.diningNotice.textContent = `外帶模式：飲品每杯自動折抵 ${TAKEOUT_DRINK_DISCOUNT} 元，現場叫號取餐。`;
+    const who = state.customerName.trim() ? `・${state.customerName.trim()}` : '';
+    els.panelMeta.textContent = `外帶${who}`;
+  }
+}
+
+function renderCart() {
+  renderHeaderMeta();
+  const totals = calculateTotals();
+
+  els.cartList.innerHTML = '';
+  if (state.cart.length === 0) {
+    els.cartList.innerHTML = `
+      <div class="cart-empty">
+        <p>尚未點選品項</p>
+        <p>請從左側菜單選擇咖啡或手作甜點</p>
+      </div>
+    `;
+  } else {
+    for (const entry of state.cart) {
+      const item = getMenuItem(entry.itemId);
+      if (!item) continue;
+
+      const unitBase = item.price + getAddonsTotal(entry.options.addons);
+      const lineBaseTotal = unitBase * entry.qty;
+      const specText = formatOptionsSummary(item, entry.options);
+
+      const row = document.createElement('div');
+      row.className = 'cart-item';
+      row.innerHTML = `
+        <div class="cart-item-head">
+          <h3 class="cart-item-name">${escapeHtml(item.name)}</h3>
+          <span class="cart-item-subtotal price-num">${formatPrice(lineBaseTotal)}</span>
+        </div>
+        ${specText ? `<p class="cart-item-meta">${escapeHtml(specText)}</p>` : ''}
+        ${entry.note ? `<p class="cart-item-note">備註：${escapeHtml(entry.note)}</p>` : ''}
+        <div class="cart-item-controls">
+          <div class="cart-edit-links">
+            <button type="button" class="cart-mini-btn" data-edit>修改</button>
+            <button type="button" class="cart-mini-btn cart-mini-btn--danger" data-remove>移除</button>
+          </div>
+          <div class="qty-stepper">
+            <button type="button" class="qty-btn" data-minus aria-label="減少數量">－</button>
+            <span class="qty-value">${entry.qty}</span>
+            <button type="button" class="qty-btn" data-plus aria-label="增加數量">＋</button>
+          </div>
+        </div>
+      `;
+
+      row.querySelector('[data-edit]').addEventListener('click', () => openCustomizeDialog(item, entry));
+      row.querySelector('[data-remove]').addEventListener('click', () => removeCartItem(entry.key));
+      row.querySelector('[data-minus]').addEventListener('click', () => updateCartQty(entry.key, -1));
+      row.querySelector('[data-plus]').addEventListener('click', () => updateCartQty(entry.key, 1));
+
+      els.cartList.appendChild(row);
+    }
+  }
+
+  els.subtotalAmount.textContent = formatPrice(totals.subtotal);
+
+  if (totals.takeoutDiscount > 0) {
+    els.takeoutDiscountRow.classList.remove('is-hidden');
+    els.takeoutDiscountAmount.textContent = `-${formatPrice(totals.takeoutDiscount)}`;
+  } else {
+    els.takeoutDiscountRow.classList.add('is-hidden');
+  }
+
+  if (totals.memberDiscount > 0) {
+    els.memberDiscountRow.classList.remove('is-hidden');
+    els.memberDiscountAmount.textContent = `-${formatPrice(totals.memberDiscount)}`;
+  } else {
+    els.memberDiscountRow.classList.add('is-hidden');
+  }
+
+  els.totalAmount.textContent = formatPrice(totals.total);
+  els.mobileCartCount.textContent = String(totals.totalQty);
+  els.mobileCartTotal.textContent = formatPrice(totals.total);
+
+  // 內用低消溫馨提醒（僅點甜點、尚未點飲品時提示）
+  if (state.diningMode === 'dine-in' && totals.totalQty > 0 && totals.drinkQty === 0) {
+    els.minSpendHint.textContent = '溫馨提醒：內用低消為每人一杯飲品，建議再加點一杯咖啡或茶飲。';
+    els.minSpendHint.classList.remove('is-hidden');
+  } else {
+    els.minSpendHint.classList.add('is-hidden');
+  }
+
+  const isEmpty = state.cart.length === 0;
+  els.clearCartBtn.disabled = isEmpty;
+  els.submitOrderBtn.disabled = isEmpty || state.isSubmitting;
+  els.historyCount.textContent = String(state.myOrders.length);
+  els.historyBtn.classList.toggle('is-hidden', state.myOrders.length === 0);
+}
+
+function addOrUpdateCartItem(item, options, note, qty, editingKey = null) {
+  const cleanNote = note.trim();
+  const newKey = buildCartKey(item.id, options, cleanNote);
+
+  if (editingKey) {
+    const oldIdx = state.cart.findIndex((entry) => entry.key === editingKey);
+    if (oldIdx !== -1) {
+      state.cart.splice(oldIdx, 1);
+    }
+  }
+
+  const existing = state.cart.find((entry) => entry.key === newKey);
+  if (existing) {
+    existing.qty += qty;
+  } else {
+    state.cart.push({
+      key: newKey,
+      itemId: item.id,
+      options,
+      note: cleanNote,
+      qty
+    });
+  }
+
+  saveCart();
+  renderCart();
+}
+
+function updateCartQty(key, delta) {
+  const idx = state.cart.findIndex((entry) => entry.key === key);
+  if (idx === -1) return;
+  state.cart[idx].qty += delta;
+  if (state.cart[idx].qty <= 0) {
+    state.cart.splice(idx, 1);
+  }
+  saveCart();
+  renderCart();
+}
+
+function removeCartItem(key) {
+  state.cart = state.cart.filter((entry) => entry.key !== key);
+  saveCart();
+  renderCart();
+}
+
+/* ==========================================================================
+   品項客製化 Dialog
+   ========================================================================== */
+
+function openCustomizeDialog(item, existingEntry = null) {
+  state.modalItem = item;
+  state.editingCartKey = existingEntry ? existingEntry.key : null;
+  state.modalQty = existingEntry ? existingEntry.qty : 1;
+
+  const initialOptions = existingEntry ? existingEntry.options : getDefaultOptions(item);
+
+  els.customDialogCategory.textContent = getCategoryName(item.category);
+  els.customDialogTitle.textContent = item.name;
+  els.customDialogDesc.textContent = item.description;
+  els.itemNoteInput.value = existingEntry ? existingEntry.note : '';
+  els.modalQtyValue.textContent = String(state.modalQty);
+
+  renderCustomizeOptions(item, initialOptions);
+  updateModalPriceButton();
+  els.customizeDialog.showModal();
+}
+
+function renderCustomizeOptions(item, opts) {
+  const body = els.customOptionsBody;
+  body.innerHTML = '';
+
+  if (item.isDrink) {
+    // 1. 冷熱選擇
+    body.appendChild(
+      createRadioGroup(
+        'temp',
+        '溫度',
+        item.temps.length === 1 ? '此品項溫度固定' : '必選',
+        item.temps.map((t) => ({ value: t, label: TEMP_LABELS[t] })),
+        opts.temp
+      )
+    );
+
+    // 2. 冰量選擇（依溫度動態顯示）
+    const iceFieldset = createRadioGroup(
+      'ice',
+      '冰量',
+      item.iceAdjustable ? '必選' : '固定比例',
+      item.iceAdjustable
+        ? ICE_OPTIONS.map((v) => ({ value: v, label: v }))
+        : [{ value: item.fixedIceLabel || '固定冰量', label: item.fixedIceLabel || '固定冰量' }],
+      item.iceAdjustable ? (opts.ice || '少冰') : (item.fixedIceLabel || '固定冰量')
+    );
+    iceFieldset.id = 'iceOptionGroup';
+    if (opts.temp !== 'iced') {
+      iceFieldset.classList.add('is-hidden');
+    }
+    body.appendChild(iceFieldset);
+
+    // 3. 甜度選擇
+    const sugarList =
+      item.sugarMode === 'fixed'
+        ? [{ value: item.fixedSugarLabel || '甜度固定', label: item.fixedSugarLabel || '甜度固定' }]
+        : SUGAR_OPTIONS.map((v) => ({ value: v, label: v }));
+    body.appendChild(
+      createRadioGroup(
+        'sugar',
+        '甜度',
+        item.sugarMode === 'fixed' ? '此品項甜度固定' : '必選',
+        sugarList,
+        opts.sugar || sugarList[0].value
+      )
+    );
+
+    // 4. 加選項目
+    if (item.allowAddons?.length) {
+      const addonFieldset = document.createElement('fieldset');
+      addonFieldset.className = 'option-group';
+      addonFieldset.innerHTML = `
+        <legend class="option-group-label">
+          <span>加選調整</span>
+          <span class="option-group-hint">可複選</span>
+        </legend>
+      `;
+      const pills = document.createElement('div');
+      pills.className = 'option-pills';
+      for (const addonId of item.allowAddons) {
+        const addon = DRINK_ADDONS.find((a) => a.id === addonId);
+        if (!addon) continue;
+        const checked = opts.addons?.includes(addon.id) ? 'checked' : '';
+        const label = document.createElement('label');
+        label.className = 'option-pill';
+        label.innerHTML = `
+          <input type="checkbox" name="addons" value="${addon.id}" ${checked} />
+          <span>${escapeHtml(addon.label)} +$${addon.price}</span>
+        `;
+        pills.appendChild(label);
+      }
+      addonFieldset.appendChild(pills);
+      body.appendChild(addonFieldset);
+    }
+  } else if (item.canHeat) {
+    body.appendChild(
+      createRadioGroup(
+        'heat',
+        '出餐方式',
+        '肉桂捲推薦微烤加熱',
+        DESSERT_HEAT_OPTIONS.map((v) => ({ value: v, label: v })),
+        opts.heat || '微烤加熱'
+      )
+    );
+  }
+
+  // 監聽溫度與加選變動
+  body.addEventListener('change', (e) => {
+    if (e.target.name === 'temp') {
+      const iceGroup = document.getElementById('iceOptionGroup');
+      if (iceGroup) {
+        iceGroup.classList.toggle('is-hidden', e.target.value !== 'iced');
+      }
+    }
+    updateModalPriceButton();
+  });
+}
+
+function createRadioGroup(name, title, hint, choices, selectedValue) {
+  const fieldset = document.createElement('fieldset');
+  fieldset.className = 'option-group';
+  fieldset.innerHTML = `
+    <legend class="option-group-label">
+      <span>${escapeHtml(title)}</span>
+      <span class="option-group-hint">${escapeHtml(hint)}</span>
+    </legend>
+  `;
+  const pills = document.createElement('div');
+  pills.className = 'option-pills';
+
+  choices.forEach((choice, idx) => {
+    const isChecked = choice.value === selectedValue || (!selectedValue && idx === 0);
+    const label = document.createElement('label');
+    label.className = 'option-pill';
+    label.innerHTML = `
+      <input type="radio" name="${name}" value="${escapeHtml(choice.value)}" ${isChecked ? 'checked' : ''} />
+      <span>${escapeHtml(choice.label)}</span>
+    `;
+    pills.appendChild(label);
+  });
+
+  fieldset.appendChild(pills);
+  return fieldset;
+}
+
+function readModalOptions() {
+  const item = state.modalItem;
+  const formData = new FormData(els.customizeForm);
+  if (item.isDrink) {
+    const temp = formData.get('temp') || item.defaultTemp;
+    const ice = temp === 'iced' ? (formData.get('ice') || '少冰') : '';
+    const sugar = formData.get('sugar') || item.defaultSugar || item.fixedSugarLabel || '';
+    const addons = formData.getAll('addons');
+    return { temp, ice, sugar, addons };
+  }
+  return {
+    heat: item.canHeat ? (formData.get('heat') || '微烤加熱') : ''
+  };
+}
+
+function updateModalPriceButton() {
+  if (!state.modalItem) return;
+  const opts = readModalOptions();
+  const unitPrice = getUnitDisplayPrice(state.modalItem) + getAddonsTotal(opts.addons);
+  const sum = unitPrice * state.modalQty;
+  const actionLabel = state.editingCartKey ? '更新點餐項目' : '加入點餐單';
+  els.modalConfirmBtn.textContent = `${actionLabel}・${formatPrice(sum)}`;
+}
+
+/* ==========================================================================
+   送出訂單至伺服器與即時取餐狀態
+   ========================================================================== */
+
+async function submitOrder() {
+  if (state.cart.length === 0 || state.isSubmitting) return;
+
+  state.isSubmitting = true;
+  els.submitOrderBtn.disabled = true;
+  els.submitOrderBtn.textContent = '送出訂單中...';
+
+  const totals = calculateTotals();
+  const diningLabel =
+    state.diningMode === 'dine-in'
+      ? `內用（桌號 ${state.tableNo}）`
+      : `外帶${state.customerName.trim() ? `（${state.customerName.trim()}）` : ''}`;
+
+  const payload = {
+    diningMode: state.diningMode,
+    tableNo: state.tableNo,
+    customerName: state.customerName.trim(),
+    diningLabel,
+    isMember: state.isMember,
+    note: els.orderNote.value.trim(),
+    totals,
+    items: state.cart.map((entry) => {
+      const item = getMenuItem(entry.itemId);
+      const unitPrice = item.price + getAddonsTotal(entry.options.addons);
+      return {
+        itemId: entry.itemId,
+        name: item.name,
+        qty: entry.qty,
+        addons: entry.options.addons || [],
+        spec: formatOptionsSummary(item, entry.options),
+        note: entry.note,
+        unitPrice,
+        lineTotal: unitPrice * entry.qty
+      };
+    })
+  };
+
+  try {
+    const data = await placeCustomerOrder(payload);
+
+    const receipt = {
+      orderNo: data.orderNo,
+      docId: data.docId || '',
+      receiptToken: data.receiptToken || '',
+      timeStr: data.createdAt,
+      status: data.status,
+      diningMode: data.diningMode,
+      diningLabel: data.diningLabel,
+      isMember: data.isMember,
+      note: data.note,
+      items: data.items,
+      totals: data.totals
+    };
+
+    state.lastReceipt = receipt;
+    state.myOrders.unshift(receipt);
+    state.cart = [];
+    els.orderNote.value = '';
+    saveCart();
+    saveMyOrders();
+
+    closeMobileCart();
+    renderCart();
+    renderReceipt(receipt);
+    els.receiptDialog.showModal();
+    await startReceiptStatusWatch(receipt);
+  } catch (err) {
+    showToast(err.message || '無法連線至櫃檯，請稍後再試');
+  } finally {
+    state.isSubmitting = false;
+    els.submitOrderBtn.textContent = '確認送出點餐';
+    renderCart();
+  }
+}
+
+async function refreshSingleOrderStatus(order) {
+  const nextStatus = await fetchCustomerOrderStatus(order);
+  if (nextStatus) {
+    order.status = nextStatus;
+  }
+  return order;
+}
+
+async function startReceiptStatusWatch(receipt) {
+  stopStatusPolling();
+  state.unsubscribeStatus = await subscribeCustomerOrderStatus(receipt, (nextStatus) => {
+    if (nextStatus && nextStatus !== receipt.status) {
+      receipt.status = nextStatus;
+      saveMyOrders();
+      if (els.receiptDialog.open && state.lastReceipt?.orderNo === receipt.orderNo) {
+        renderReceipt(receipt);
+      }
+      if (els.historyDialog.open) {
+        renderHistoryDialog();
+      }
+    }
+  });
+}
+
+function startHistoryStatusPolling() {
+  stopStatusPolling();
+  const timer = setInterval(async () => {
+    if (els.historyDialog.open && state.myOrders.length > 0) {
+      await Promise.all(state.myOrders.slice(0, 8).map(refreshSingleOrderStatus));
+      saveMyOrders();
+      renderHistoryDialog();
+    } else {
+      stopStatusPolling();
+    }
+  }, 4000);
+  state.unsubscribeStatus = () => clearInterval(timer);
+}
+
+function stopStatusPolling() {
+  if (typeof state.unsubscribeStatus === 'function') {
+    state.unsubscribeStatus();
+    state.unsubscribeStatus = null;
+  }
+}
+
+function renderReceipt(receipt) {
+  const { totals } = receipt;
+  const statusKey = receipt.status || 'pending';
+  const statusText = CUSTOMER_STATUS_TEXT[statusKey] || '等待櫃檯接單中';
+
+  els.receiptContent.innerHTML = `
+    <div class="receipt-shop">
+      <h4 class="receipt-shop-name">來發咖啡 LAIFA COFFEE</h4>
+      <p class="receipt-order-no">${escapeHtml(receipt.orderNo)}</p>
+      <small>${escapeHtml(receipt.timeStr)}</small>
+      <div>
+        <span class="live-status-pill live-status-pill--${escapeHtml(statusKey)}">${escapeHtml(statusText)}</span>
+      </div>
+    </div>
+
+    <div class="receipt-meta-grid">
+      <div>用餐方式：${escapeHtml(receipt.diningLabel)}</div>
+      <div>會員身分：${receipt.isMember ? '來發會員' : '一般顧客'}</div>
+      <div>品項件數：共 ${totals.totalQty} 件</div>
+      <div>服務費：免收</div>
+    </div>
+
+    <ul class="receipt-items">
+      ${receipt.items
+        .map(
+          (it) => `
+          <li class="receipt-item">
+            <div>
+              <strong>${escapeHtml(it.name)} × ${it.qty}</strong>
+              ${it.spec ? `<span class="receipt-item-spec">${escapeHtml(it.spec)}</span>` : ''}
+              ${it.note ? `<span class="receipt-item-spec">備註：${escapeHtml(it.note)}</span>` : ''}
+            </div>
+            <span class="price-num">${formatPrice(it.lineTotal)}</span>
+          </li>
+        `
+        )
+        .join('')}
+    </ul>
+
+    <div class="receipt-totals">
+      <div class="summary-row">
+        <span>原價小計</span>
+        <span class="price-num">${formatPrice(totals.subtotal)}</span>
+      </div>
+      ${
+        totals.takeoutDiscount > 0
+          ? `<div class="summary-row summary-discount"><span>外帶飲品折抵</span><span class="price-num">-${formatPrice(totals.takeoutDiscount)}</span></div>`
+          : ''
+      }
+      ${
+        totals.memberDiscount > 0
+          ? `<div class="summary-row summary-discount"><span>來發會員優惠</span><span class="price-num">-${formatPrice(totals.memberDiscount)}</span></div>`
+          : ''
+      }
+      <div class="summary-divider"></div>
+      <div class="summary-row summary-total">
+        <span>應付總計</span>
+        <span class="price-num">${formatPrice(totals.total)}</span>
+      </div>
+    </div>
+
+    ${receipt.note ? `<div class="receipt-note-box">整筆備註：${escapeHtml(receipt.note)}</div>` : ''}
+  `;
+}
+
+function formatReceiptPlainText(receipt) {
+  const lines = [
+    '【來發咖啡 LAIFA COFFEE 點餐單】',
+    `單號：${receipt.orderNo}`,
+    `時間：${receipt.timeStr}`,
+    `方式：${receipt.diningLabel}`,
+    '------------------------------'
+  ];
+  for (const it of receipt.items) {
+    lines.push(`${it.name} x${it.qty}  ${formatPrice(it.lineTotal)}`);
+    if (it.spec) lines.push(`  (${it.spec})`);
+    if (it.note) lines.push(`  備註：${it.note}`);
+  }
+  lines.push('------------------------------');
+  lines.push(`小計：${formatPrice(receipt.totals.subtotal)}`);
+  if (receipt.totals.takeoutDiscount > 0) {
+    lines.push(`外帶飲品折抵：-${formatPrice(receipt.totals.takeoutDiscount)}`);
+  }
+  if (receipt.totals.memberDiscount > 0) {
+    lines.push(`來發會員優惠：-${formatPrice(receipt.totals.memberDiscount)}`);
+  }
+  lines.push(`應付總計：${formatPrice(receipt.totals.total)}`);
+  if (receipt.note) lines.push(`整筆備註：${receipt.note}`);
+  return lines.join('\n');
+}
+
+/* ==========================================================================
+   我的訂單進度 Dialog（僅顯示本裝置已送出的訂單）
+   ========================================================================== */
+
+function renderHistoryDialog() {
+  els.historyList.innerHTML = '';
+  if (state.myOrders.length === 0) {
+    els.historyList.innerHTML = '<div class="cart-empty"><p>尚未送出任何訂單</p></div>';
+    els.clearHistoryBtn.disabled = true;
+    return;
+  }
+
+  els.clearHistoryBtn.disabled = false;
+  for (const rec of state.myOrders) {
+    const statusKey = rec.status || 'pending';
+    const statusText = CUSTOMER_STATUS_TEXT[statusKey] || '等待櫃檯接單中';
+    const entry = document.createElement('article');
+    entry.className = 'history-entry';
+    entry.innerHTML = `
+      <div class="history-entry-top">
+        <span class="history-entry-no">${escapeHtml(rec.orderNo)}・${escapeHtml(rec.diningLabel)}</span>
+        <span class="history-entry-time">${escapeHtml(rec.timeStr)}</span>
+      </div>
+      <div style="margin-bottom:8px;">
+        <span class="live-status-pill live-status-pill--${escapeHtml(statusKey)}" style="margin-top:0;font-size:0.84rem;padding:2px 8px;">${escapeHtml(statusText)}</span>
+      </div>
+      <ul class="history-entry-items">
+        ${rec.items
+          .map(
+            (it) =>
+              `<li>${escapeHtml(it.name)} × ${it.qty}${it.spec ? `（${escapeHtml(it.spec)}）` : ''}</li>`
+          )
+          .join('')}
+      </ul>
+      <div class="history-entry-bottom">
+        <span>共 ${rec.totals.totalQty} 件${rec.isMember ? '・來發會員' : ''}</span>
+        <span class="price-num">總計 ${formatPrice(rec.totals.total)}</span>
+      </div>
+    `;
+    els.historyList.appendChild(entry);
+  }
+}
+
+/* ==========================================================================
+   事件綁定與工具函式
+   ========================================================================== */
+
+function escapeHtml(str) {
+  return String(str)
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
+}
+
+function closeMobileCart() {
+  els.orderPanel.classList.remove('is-mobile-open');
+}
+
+function bindDialogBackdropClose(dialog) {
+  dialog.addEventListener('click', (e) => {
+    if (e.target === dialog) {
+      dialog.close();
+    }
+  });
+  dialog.querySelectorAll('[data-close-dialog]').forEach((btn) => {
+    btn.addEventListener('click', () => dialog.close());
+  });
+}
+
+function initEvents() {
+  // 內用 / 外帶切換
+  els.switchBtns.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.diningMode = btn.dataset.mode;
+      els.switchBtns.forEach((b) => {
+        const active = b.dataset.mode === state.diningMode;
+        b.classList.toggle('is-active', active);
+        b.setAttribute('aria-checked', String(active));
+      });
+      renderMenu();
+      renderCart();
+      showToast(
+        state.diningMode === 'takeout'
+          ? `已切換外帶模式，飲品每杯折 ${TAKEOUT_DRINK_DISCOUNT} 元`
+          : '已切換內用模式'
+      );
+    });
+  });
+
+  // 桌號、取餐人、會員勾選
+  els.tableSelect.addEventListener('change', (e) => {
+    state.tableNo = e.target.value;
+    renderHeaderMeta();
+  });
+
+  els.customerName.addEventListener('input', (e) => {
+    state.customerName = e.target.value;
+    renderHeaderMeta();
+  });
+
+  els.memberCheckbox.addEventListener('change', (e) => {
+    state.isMember = e.target.checked;
+    renderCart();
+    showToast(state.isMember ? '已套用來發會員優惠（每件折 10 元）' : '已取消會員優惠');
+  });
+
+  // 搜尋
+  els.searchInput.addEventListener('input', (e) => {
+    state.searchQuery = e.target.value;
+    els.searchClear.classList.toggle('is-hidden', !state.searchQuery);
+    renderMenu();
+  });
+
+  els.searchClear.addEventListener('click', () => {
+    state.searchQuery = '';
+    els.searchInput.value = '';
+    els.searchClear.classList.add('is-hidden');
+    renderMenu();
+    els.searchInput.focus();
+  });
+
+  // 客製化視窗數量與送出
+  els.modalQtyMinus.addEventListener('click', () => {
+    if (state.modalQty > 1) {
+      state.modalQty -= 1;
+      els.modalQtyValue.textContent = String(state.modalQty);
+      updateModalPriceButton();
+    }
+  });
+
+  els.modalQtyPlus.addEventListener('click', () => {
+    if (state.modalQty < 20) {
+      state.modalQty += 1;
+      els.modalQtyValue.textContent = String(state.modalQty);
+      updateModalPriceButton();
+    }
+  });
+
+  els.customizeForm.addEventListener('submit', (e) => {
+    e.preventDefault();
+    if (!state.modalItem) return;
+    const options = readModalOptions();
+    addOrUpdateCartItem(
+      state.modalItem,
+      options,
+      els.itemNoteInput.value,
+      state.modalQty,
+      state.editingCartKey
+    );
+    const label = state.editingCartKey ? '已更新' : '已加入';
+    showToast(`${label}「${state.modalItem.name}」`);
+    els.customizeDialog.close();
+  });
+
+  // 清空與送出點餐
+  els.clearCartBtn.addEventListener('click', () => {
+    state.cart = [];
+    saveCart();
+    renderCart();
+    showToast('已清空點餐單');
+  });
+
+  els.submitOrderBtn.addEventListener('click', submitOrder);
+
+  // 單據操作
+  els.copyReceiptBtn.addEventListener('click', async () => {
+    if (!state.lastReceipt) return;
+    const text = formatReceiptPlainText(state.lastReceipt);
+    try {
+      await navigator.clipboard.writeText(text);
+      showToast('已複製點餐單文字');
+    } catch {
+      showToast('此瀏覽器不支援自動複製，請手動複製');
+    }
+  });
+
+  els.printReceiptBtn.addEventListener('click', () => window.print());
+  els.newOrderBtn.addEventListener('click', () => els.receiptDialog.close());
+
+  // 我的訂單進度
+  els.historyBtn.addEventListener('click', async () => {
+    renderHistoryDialog();
+    els.historyDialog.showModal();
+    await Promise.all(state.myOrders.slice(0, 8).map(refreshSingleOrderStatus));
+    saveMyOrders();
+    renderHistoryDialog();
+    startHistoryStatusPolling();
+  });
+
+  els.clearHistoryBtn.addEventListener('click', () => {
+    state.myOrders = [];
+    saveMyOrders();
+    renderHistoryDialog();
+    renderCart();
+    els.historyDialog.close();
+    showToast('已清除本機訂單紀錄');
+  });
+
+  els.receiptDialog.addEventListener('close', stopStatusPolling);
+  els.historyDialog.addEventListener('close', stopStatusPolling);
+
+  // 行動版點餐單抽屜切換
+  els.mobileCartTrigger.addEventListener('click', () => {
+    els.orderPanel.classList.toggle('is-mobile-open');
+  });
+
+  els.mobileCartClose.addEventListener('click', closeMobileCart);
+
+  bindDialogBackdropClose(els.customizeDialog);
+  bindDialogBackdropClose(els.receiptDialog);
+  bindDialogBackdropClose(els.historyDialog);
+}
+
+function init() {
+  initEvents();
+  renderCategoryTabs();
+  renderMenu();
+  renderCart();
+}
+
+init();

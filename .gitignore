@@ -1,0 +1,5 @@
+orders.db
+orders.db-*
+__pycache__/
+*.pyc
+.DS_Store

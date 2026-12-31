@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>來發咖啡｜員工接單系統</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=LXGW+WenKai+TC:wght@400;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./styles.css" />
+  <link rel="stylesheet" href="./staff.css" />
+</head>
+<body>
+  <!-- 員工登入鎖定畫面 -->
+  <section class="staff-login-screen" id="loginScreen" aria-label="員工登入">
+    <div class="login-card">
+      <div class="login-brand">
+        <span class="brand-seal" aria-hidden="true">來發</span>
+        <div>
+          <h1 class="login-title">來發咖啡・員工接單系統</h1>
+          <p class="login-subtitle">LAIFA COFFEE BARISTA DESK</p>
+        </div>
+      </div>
+
+      <form id="loginForm" class="login-form">
+        <!-- 雲端 Firebase 模式：Email + 密碼 -->
+        <div id="cloudLoginFields" class="login-fields is-hidden">
+          <label for="emailInput" class="login-label">員工帳號（Email）</label>
+          <input
+            type="email"
+            id="emailInput"
+            class="pin-input pin-input--text"
+            placeholder="例如：staff@laifa.coffee"
+            autocomplete="username"
+          />
+          <label for="passwordInput" class="login-label">員工密碼</label>
+          <input
+            type="password"
+            id="passwordInput"
+            class="pin-input pin-input--text"
+            placeholder="請輸入員工密碼"
+            autocomplete="current-password"
+          />
+        </div>
+
+        <!-- 本機伺服器模式：PIN 密碼 -->
+        <div id="localLoginFields" class="login-fields">
+          <label for="pinInput" class="login-label">請輸入員工密碼</label>
+          <input
+            type="password"
+            id="pinInput"
+            class="pin-input"
+            inputmode="numeric"
+            placeholder="預設密碼 8888"
+            maxlength="20"
+            autocomplete="current-password"
+          />
+        </div>
+
+        <p class="login-error is-hidden" id="loginError" role="alert"></p>
+        <button type="submit" class="primary-btn login-submit-btn" id="loginSubmitBtn">進入接單系統</button>
+      </form>
+      <p class="login-hint" id="loginHint">僅供門市員工使用・登入後自動開啟即時接單與提示音</p>
+    </div>
+  </section>
+
+  <!-- 員工接單主介面 -->
+  <div class="staff-app is-hidden" id="staffApp">
+    <header class="site-header">
+      <div class="header-inner">
+        <div class="brand">
+          <span class="brand-seal" aria-hidden="true">來發</span>
+          <div class="brand-text">
+            <h1 class="brand-title">來發咖啡｜員工接單</h1>
+            <p class="brand-subtitle">即時訂單看板・出餐進度管理</p>
+          </div>
+        </div>
+
+        <div class="header-controls">
+          <span class="conn-indicator" id="connIndicator">
+            <span class="conn-dot"></span>
+            <span id="connText">連線中</span>
+          </span>
+
+          <button type="button" class="ghost-btn" id="soundToggleBtn" aria-pressed="true">
+            提示音：開啟
+          </button>
+
+          <button type="button" class="ghost-btn" id="refreshBtn">立即同步</button>
+          <button type="button" class="ghost-btn" id="logoutBtn">鎖定登出</button>
+        </div>
+      </div>
+
+      <!-- 今日營運概覽列 -->
+      <div class="notice-bar">
+        <div class="notice-inner staff-stats-bar">
+          <div class="stat-pill">
+            <span>待接單</span>
+            <strong class="stat-num stat-num--alert" id="statPending">0</strong>
+          </div>
+          <div class="stat-pill">
+            <span>製作中</span>
+            <strong class="stat-num" id="statPreparing">0</strong>
+          </div>
+          <div class="stat-pill">
+            <span>可取餐</span>
+            <strong class="stat-num stat-num--ready" id="statReady">0</strong>
+          </div>
+          <div class="stat-pill">
+            <span>今日有效單數</span>
+            <strong class="stat-num" id="statTotalOrders">0</strong>
+          </div>
+          <div class="stat-pill">
+            <span>今日營業額</span>
+            <strong class="stat-num price-num" id="statRevenue">$0</strong>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <main class="staff-workspace">
+      <!-- 狀態篩選列 -->
+      <div class="staff-toolbar">
+        <div class="category-tabs" id="statusTabs" role="tablist" aria-label="訂單狀態篩選">
+          <button type="button" class="category-tab is-active" data-filter="active" role="tab" aria-selected="true">
+            進行中 <span class="tab-count" id="tabCountActive">0</span>
+          </button>
+          <button type="button" class="category-tab" data-filter="pending" role="tab" aria-selected="false">
+            新訂單 <span class="tab-count" id="tabCountPending">0</span>
+          </button>
+          <button type="button" class="category-tab" data-filter="preparing" role="tab" aria-selected="false">
+            製作中 <span class="tab-count" id="tabCountPreparing">0</span>
+          </button>
+          <button type="button" class="category-tab" data-filter="ready" role="tab" aria-selected="false">
+            可取餐 <span class="tab-count" id="tabCountReady">0</span>
+          </button>
+          <button type="button" class="category-tab" data-filter="completed" role="tab" aria-selected="false">
+            已完成 <span class="tab-count" id="tabCountCompleted">0</span>
+          </button>
+          <button type="button" class="category-tab" data-filter="cancelled" role="tab" aria-selected="false">
+            已取消 <span class="tab-count" id="tabCountCancelled">0</span>
+          </button>
+        </div>
+
+        <div class="staff-clock" id="staffClock" aria-live="off"></div>
+      </div>
+
+      <!-- 訂單卡片牆 -->
+      <section class="orders-grid" id="ordersGrid" aria-label="訂單列表"></section>
+    </main>
+  </div>
+
+  <!-- 單張工作單列印用隱藏區 -->
+  <div id="printTicketRoot" class="print-ticket-root" aria-hidden="true"></div>
+
+  <!-- 即時輕提示 Toast -->
+  <div class="toast" id="toast" role="status" aria-live="polite" aria-atomic="true"></div>
+
+  <script type="module" src="./staff.js"></script>
+</body>
+</html>
