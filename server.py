@@ -54,12 +54,6 @@ MENU_CATALOG = {
     "honey-sencha-milk-tea": {"name": "日本蜂蜜煎茶鮮奶茶", "price": 110, "isDrink": True},
     "chamomile-milk-tea": {"name": "洋甘菊煎奶茶", "price": 110, "isDrink": True},
     "uji-matcha-aulait": {"name": "日本宇治抹茶歐蕾", "price": 110, "isDrink": True},
-    "cinnamon-roll": {"name": "來發肉桂捲（粗人肉桂捲）", "price": 110, "isDrink": False},
-    "whisky-tiramisu": {"name": "隨便做的提拉米蘇（威士忌）", "price": 140, "isDrink": False},
-    "cheesecake-berry": {"name": "養家命脈生起司・莓果", "price": 120, "isDrink": False},
-    "cheesecake-oreo": {"name": "養家命脈生起司・OREO", "price": 120, "isDrink": False},
-    "cheesecake-matcha": {"name": "養家命脈生起司・宇治抹茶", "price": 130, "isDrink": False},
-    "basque-cheesecake": {"name": "焦糖巴斯克乳酪蛋糕", "price": 130, "isDrink": False},
 }
 
 ADDON_PRICES = {
@@ -110,8 +104,72 @@ def init_db() -> None:
             )
             """
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS settings (
+                key TEXT PRIMARY KEY,
+                value_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
         conn.commit()
         conn.close()
+
+
+def get_dessert_board() -> dict:
+    with db_lock:
+        conn = get_db()
+        row = conn.execute(
+            "SELECT value_json, updated_at FROM settings WHERE key = 'dessert_board'"
+        ).fetchone()
+        conn.close()
+    if not row:
+        return {"items": [], "note": "", "updatedAt": ""}
+    data = json.loads(row["value_json"])
+    data["updatedAt"] = row["updated_at"]
+    return data
+
+
+def save_dessert_board(payload: dict) -> dict:
+    raw_items = payload.get("items") or []
+    if not isinstance(raw_items, list):
+        raise ValueError("白板甜點列表格式錯誤")
+    clean_items = []
+    for idx, it in enumerate(raw_items[:30]):
+        name = str(it.get("name") or "").strip()[:40]
+        if not name:
+            continue
+        price = max(0, min(9999, int(it.get("price") or 0)))
+        item_id = str(it.get("id") or f"wb-{idx + 1}").strip()[:40]
+        clean_items.append(
+            {
+                "id": item_id,
+                "name": name,
+                "price": price,
+                "tag": str(it.get("tag") or "").strip()[:12],
+                "description": str(it.get("description") or "").strip()[:120],
+                "canHeat": bool(it.get("canHeat")),
+                "soldOut": bool(it.get("soldOut")),
+            }
+        )
+    board_note = str(payload.get("note") or "").strip()[:120]
+    now_str = datetime.now().strftime("%Y/%m/%d %H:%M")
+    board_data = {"items": clean_items, "note": board_note, "updatedAt": now_str}
+    with db_lock:
+        conn = get_db()
+        conn.execute(
+            """
+            INSERT INTO settings (key, value_json, updated_at)
+            VALUES ('dessert_board', ?, ?)
+            ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at
+            """,
+            (json.dumps({"items": clean_items, "note": board_note}, ensure_ascii=False), now_str),
+        )
+        conn.commit()
+        conn.close()
+    broadcast_event("board_updated", board_data)
+    return board_data
 
 
 def broadcast_event(event_name: str, payload: dict) -> None:
@@ -179,8 +237,12 @@ def create_order(payload: dict) -> dict:
     dining_mode = "takeout" if payload.get("diningMode") == "takeout" else "dine-in"
     table_no = str(payload.get("tableNo") or "A1").strip()[:20]
     customer_name = str(payload.get("customerName") or "").strip()[:20]
-    is_member = bool(payload.get("isMember"))
+    # 會員身分僅能由員工端認定，顧客送單時一律為 False
+    is_member = False
     order_note = str(payload.get("note") or "").strip()[:80]
+
+    board = get_dessert_board()
+    board_map = {it["id"]: it for it in board.get("items", [])}
 
     if dining_mode == "dine-in":
         dining_label = f"內用（桌號 {table_no}）"
@@ -197,7 +259,16 @@ def create_order(payload: dict) -> dict:
         item_id = str(entry.get("itemId") or "")
         catalog_item = MENU_CATALOG.get(item_id)
         if not catalog_item:
-            raise ValueError(f"找不到品項：{item_id}")
+            board_dessert = board_map.get(item_id)
+            if not board_dessert:
+                raise ValueError(f"品項未在今日供應名單中：{item_id}")
+            if board_dessert.get("soldOut"):
+                raise ValueError(f"「{board_dessert['name']}」今日已售完")
+            catalog_item = {
+                "name": board_dessert["name"],
+                "price": int(board_dessert["price"]),
+                "isDrink": False,
+            }
 
         qty = int(entry.get("qty") or 0)
         if qty < 1 or qty > 30:
@@ -356,6 +427,11 @@ class LaifaHandler(BaseHTTPRequestHandler):
             self.serve_static_file("staff.html")
             return
 
+        # 今日甜點小白板（顧客與員工皆可讀取）
+        if path == "/api/board":
+            self.send_json(HTTPStatus.OK, get_dessert_board())
+            return
+
         # 顧客查詢自己單筆訂單狀態（需附帶下單時回傳的 receiptToken）
         if path.startswith("/api/orders/") and path.endswith("/status"):
             parts = path.strip("/").split("/")
@@ -450,6 +526,26 @@ class LaifaHandler(BaseHTTPRequestHandler):
 
         self.send_json(HTTPStatus.NOT_FOUND, {"error": "找不到 API 路徑"})
 
+    def do_PUT(self) -> None:
+        parsed = urlparse(self.path)
+        path = parsed.path
+        query = parse_qs(parsed.query)
+
+        if path == "/api/staff/board":
+            if not self.is_staff_authorized(query):
+                self.send_json(HTTPStatus.UNAUTHORIZED, {"error": "請先輸入員工密碼登入"})
+                return
+            try:
+                payload = self.read_json_body()
+                saved = save_dessert_board(payload)
+            except (ValueError, json.JSONDecodeError) as exc:
+                self.send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+            self.send_json(HTTPStatus.OK, saved)
+            return
+
+        self.send_json(HTTPStatus.NOT_FOUND, {"error": "找不到 API 路徑"})
+
     def do_PATCH(self) -> None:
         parsed = urlparse(self.path)
         path = parsed.path
@@ -466,29 +562,47 @@ class LaifaHandler(BaseHTTPRequestHandler):
                 self.send_json(HTTPStatus.BAD_REQUEST, {"error": "無效的請求格式"})
                 return
 
-            new_status = str(payload.get("status") or "").strip()
-            if new_status not in VALID_STATUSES:
+            has_status = "status" in payload
+            has_member = "isMember" in payload
+            if not has_status and not has_member:
+                self.send_json(HTTPStatus.BAD_REQUEST, {"error": "未指定要更新的欄位"})
+                return
+
+            if has_status and str(payload.get("status") or "").strip() not in VALID_STATUSES:
                 self.send_json(HTTPStatus.BAD_REQUEST, {"error": "無效的訂單狀態"})
                 return
 
             now_str = datetime.now().strftime("%Y/%m/%d %H:%M:%S")
             with db_lock:
                 conn = get_db()
-                cur = conn.execute(
-                    "UPDATE orders SET status = ?, updated_at = ? WHERE order_no = ?",
-                    (new_status, now_str, order_no),
-                )
-                conn.commit()
-                if cur.rowcount == 0:
+                row = conn.execute(
+                    "SELECT * FROM orders WHERE order_no = ?", (order_no,)
+                ).fetchone()
+                if not row:
                     conn.close()
                     self.send_json(HTTPStatus.NOT_FOUND, {"error": "找不到該筆訂單"})
                     return
-                row = conn.execute(
+
+                new_status = str(payload.get("status")).strip() if has_status else row["status"]
+                new_is_member = bool(payload.get("isMember")) if has_member else bool(row["is_member"])
+                new_member_discount = (row["total_qty"] * MEMBER_ITEM_DISCOUNT) if new_is_member else 0
+                new_total = max(0, row["subtotal"] - row["takeout_discount"] - new_member_discount)
+
+                conn.execute(
+                    """
+                    UPDATE orders
+                    SET status = ?, is_member = ?, member_discount = ?, total = ?, updated_at = ?
+                    WHERE order_no = ?
+                    """,
+                    (new_status, 1 if new_is_member else 0, new_member_discount, new_total, now_str, order_no),
+                )
+                conn.commit()
+                updated_row = conn.execute(
                     "SELECT * FROM orders WHERE order_no = ?", (order_no,)
                 ).fetchone()
                 conn.close()
 
-            updated = row_to_order(row)
+            updated = row_to_order(updated_row)
             broadcast_event("order_updated", updated)
             self.send_json(HTTPStatus.OK, updated)
             return

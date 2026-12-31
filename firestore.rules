@@ -11,6 +11,12 @@ service cloud.firestore {
       return isSignedIn() && request.auth.token.firebase.sign_in_provider == 'password';
     }
 
+    // 今日甜點小白板與門市設定：所有顧客皆可即時讀取，僅員工可修改發布
+    match /settings/{docId} {
+      allow read: if true;
+      allow write: if isStaff();
+    }
+
     // 每日取餐序號計數器：僅允許從 1 開始並嚴格每次 +1
     match /counters/{dateId} {
       allow read: if isSignedIn();
@@ -20,12 +26,14 @@ service cloud.firestore {
     }
 
     // 訂單集合：
-    // - 顧客（匿名登入）僅能建立自己的 pending 訂單，且只能查詢自己的訂單進度
-    // - 員工（Email/Password 登入）可檢視全部訂單並更新訂單狀態
+    // - 顧客（匿名登入）僅能建立自己的 pending 訂單，且不得自行勾選會員優惠（isMember 必為 false）
+    // - 顧客僅能查詢自己的訂單進度
+    // - 員工（Email/Password 登入）可檢視全部訂單、更新狀態與認定會員折抵
     match /orders/{orderId} {
       allow create: if isSignedIn()
         && request.resource.data.customerUid == request.auth.uid
         && request.resource.data.status == 'pending'
+        && request.resource.data.isMember == false
         && request.resource.data.items is list
         && request.resource.data.items.size() > 0;
 
@@ -33,7 +41,8 @@ service cloud.firestore {
         || (isSignedIn() && resource.data.customerUid == request.auth.uid);
 
       allow update: if isStaff()
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt']);
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['status', 'isMember', 'totals', 'updatedAt']);
 
       allow delete: if false;
     }

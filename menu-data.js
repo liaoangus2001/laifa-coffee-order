@@ -339,68 +339,65 @@ export const MENU_ITEMS = [
     sugarMode: 'fixed',
     fixedSugarLabel: '甜度固定',
     allowAddons: ['oat-milk']
-  },
+  }
+];
 
-  /* ===== 每日手作甜點 ===== */
+/**
+ * 員工端「今日甜點白板」常用快速範本（實際供應品項完全依員工當日於白板發布為準）
+ */
+export const DESSERT_PRESETS = [
   {
     id: 'cinnamon-roll',
-    category: 'dessert',
     name: '來發肉桂捲（粗人肉桂捲）',
     price: 110,
-    isDrink: false,
     tag: '限量',
     description: '溫和肉桂香氣不刺鼻，底部裹著焦糖微脆口感，每日限量出爐。',
     canHeat: true,
-    defaultHeat: '微烤加熱'
+    soldOut: false
   },
   {
     id: 'whisky-tiramisu',
-    category: 'dessert',
     name: '隨便做的提拉米蘇（威士忌）',
     price: 140,
-    isDrink: false,
     tag: '招牌',
     description: '手指餅乾浸潤威士忌酒香與濃縮咖啡，馬斯卡彭滑順濕潤。',
-    canHeat: false
+    canHeat: false,
+    soldOut: false
   },
   {
     id: 'cheesecake-berry',
-    category: 'dessert',
     name: '養家命脈生起司・莓果',
     price: 120,
-    isDrink: false,
     tag: '人氣',
     description: '綿密濃厚的重乳酪生起司，搭配微酸手工莓果果醬解膩。',
-    canHeat: false
+    canHeat: false,
+    soldOut: false
   },
   {
     id: 'cheesecake-oreo',
-    category: 'dessert',
     name: '養家命脈生起司・OREO',
     price: 120,
-    isDrink: false,
     tag: '',
     description: '濃郁生起司融合酥脆巧克力餅乾碎，苦甜口感層次分明。',
-    canHeat: false
+    canHeat: false,
+    soldOut: false
   },
   {
     id: 'cheesecake-matcha',
-    category: 'dessert',
     name: '養家命脈生起司・宇治抹茶',
     price: 130,
-    isDrink: false,
     tag: '',
     description: '醇苦宇治抹茶與生乳酪完美融合，尾韻清爽回甘。',
-    canHeat: false
+    canHeat: false,
+    soldOut: false
   },
   {
     id: 'basque-cheesecake',
-    category: 'dessert',
     name: '焦糖巴斯克乳酪蛋糕',
     price: 130,
-    isDrink: false,
     tag: '',
     description: '高溫烘烤出微苦焦香外皮，內層呈現半熟流心般的絲滑質地。',
-    canHeat: false
+    canHeat: false,
+    soldOut: false
   }
 ];

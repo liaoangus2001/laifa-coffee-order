@@ -6,13 +6,13 @@ import {
   SUGAR_OPTIONS,
   DRINK_ADDONS,
   DESSERT_HEAT_OPTIONS,
-  TAKEOUT_DRINK_DISCOUNT,
-  MEMBER_ITEM_DISCOUNT
+  TAKEOUT_DRINK_DISCOUNT
 } from './menu-data.js';
 import {
   placeCustomerOrder,
-  fetchCustomerOrderStatus,
-  subscribeCustomerOrderStatus
+  fetchCustomerOrderSnapshot,
+  subscribeCustomerOrderStatus,
+  subscribeDessertBoard
 } from './order-service.js';
 
 const STORAGE_KEYS = {
@@ -32,9 +32,10 @@ const state = {
   diningMode: 'dine-in', // 'dine-in' | 'takeout'
   tableNo: 'A1',
   customerName: '',
-  isMember: false,
   activeCategory: 'all',
   searchQuery: '',
+  dessertBoard: { items: [], note: '', updatedAt: '' },
+  boardLoaded: false,
   cart: loadJSON(STORAGE_KEYS.CART, []),
   myOrders: loadJSON(STORAGE_KEYS.MY_ORDERS, []),
   modalItem: null,
@@ -52,7 +53,6 @@ const els = {
   customerField: document.getElementById('customerField'),
   customerName: document.getElementById('customerName'),
   diningNotice: document.getElementById('diningNotice'),
-  memberCheckbox: document.getElementById('memberCheckbox'),
   categoryTabs: document.getElementById('categoryTabs'),
   searchInput: document.getElementById('searchInput'),
   searchClear: document.getElementById('searchClear'),
@@ -64,8 +64,6 @@ const els = {
   subtotalAmount: document.getElementById('subtotalAmount'),
   takeoutDiscountRow: document.getElementById('takeoutDiscountRow'),
   takeoutDiscountAmount: document.getElementById('takeoutDiscountAmount'),
-  memberDiscountRow: document.getElementById('memberDiscountRow'),
-  memberDiscountAmount: document.getElementById('memberDiscountAmount'),
   totalAmount: document.getElementById('totalAmount'),
   minSpendHint: document.getElementById('minSpendHint'),
   orderNote: document.getElementById('orderNote'),
@@ -142,8 +140,27 @@ function getCategoryName(categoryId) {
   return CATEGORIES.find((c) => c.id === categoryId)?.name ?? '';
 }
 
+function getBoardDessertItems() {
+  return (state.dessertBoard.items || []).map((it) => ({
+    id: it.id,
+    category: 'dessert',
+    name: it.name,
+    price: Number(it.price) || 0,
+    isDrink: false,
+    tag: it.tag || '',
+    description: it.description || '當日櫃檯小白板限量手作甜點。',
+    canHeat: Boolean(it.canHeat),
+    defaultHeat: it.canHeat ? '微烤加熱' : '',
+    soldOut: Boolean(it.soldOut)
+  }));
+}
+
+function getAllMenuItems() {
+  return [...MENU_ITEMS, ...getBoardDessertItems()];
+}
+
 function getMenuItem(itemId) {
-  return MENU_ITEMS.find((item) => item.id === itemId);
+  return getAllMenuItems().find((item) => item.id === itemId);
 }
 
 function getUnitDisplayPrice(item) {
@@ -212,7 +229,6 @@ function getAddonsTotal(addons = []) {
 function calculateTotals() {
   let subtotal = 0;
   let takeoutDiscount = 0;
-  let memberDiscount = 0;
   let totalQty = 0;
   let drinkQty = 0;
 
@@ -228,13 +244,10 @@ function calculateTotals() {
         takeoutDiscount += TAKEOUT_DRINK_DISCOUNT * entry.qty;
       }
     }
-    if (state.isMember) {
-      memberDiscount += MEMBER_ITEM_DISCOUNT * entry.qty;
-    }
   }
 
-  const total = Math.max(0, subtotal - takeoutDiscount - memberDiscount);
-  return { subtotal, takeoutDiscount, memberDiscount, total, totalQty, drinkQty };
+  const total = Math.max(0, subtotal - takeoutDiscount);
+  return { subtotal, takeoutDiscount, memberDiscount: 0, total, totalQty, drinkQty };
 }
 
 /* ==========================================================================
@@ -260,7 +273,7 @@ function renderCategoryTabs() {
 
 function filterItems() {
   const q = state.searchQuery.trim().toLowerCase();
-  return MENU_ITEMS.filter((item) => {
+  return getAllMenuItems().filter((item) => {
     if (q) {
       const haystack = `${item.name} ${item.description} ${item.tag} ${getCategoryName(item.category)}`.toLowerCase();
       return haystack.includes(q);
@@ -280,19 +293,19 @@ function buildSpecLine(item) {
 
 function renderMenu() {
   const filtered = filterItems();
+  const isSearching = Boolean(state.searchQuery.trim());
   els.menuContainer.innerHTML = '';
 
-  if (filtered.length === 0) {
+  if (isSearching && filtered.length === 0) {
     els.menuContainer.innerHTML = `
       <div class="empty-menu">
         <p>找不到符合「${escapeHtml(state.searchQuery)}」的品項</p>
-        <p>可嘗試搜尋：拿鐵、西西里、抹茶、肉桂捲、生起司</p>
+        <p>可嘗試搜尋：拿鐵、西西里、抹茶、黑糖、淺焙</p>
       </div>
     `;
     return;
   }
 
-  const isSearching = Boolean(state.searchQuery.trim());
   const groupsToShow =
     isSearching || state.activeCategory === 'all'
       ? CATEGORIES.filter((c) => c.id !== 'all')
@@ -300,38 +313,69 @@ function renderMenu() {
 
   for (const group of groupsToShow) {
     const items = filtered.filter((item) => item.category === group.id);
-    if (items.length === 0) continue;
+    const isDessertGroup = group.id === 'dessert';
+
+    // 非甜點分類無品項時跳過；甜點分類於非搜尋狀態一律顯示白板區塊
+    if (items.length === 0 && (!isDessertGroup || isSearching)) continue;
 
     const section = document.createElement('section');
     section.className = 'menu-group';
+
+    const subtitleText = isDessertGroup
+      ? state.dessertBoard.updatedAt
+        ? `依今日櫃檯小白板供應・更新於 ${state.dessertBoard.updatedAt}`
+        : '依當日櫃檯現場小白板供應為準'
+      : group.subtitle;
 
     const heading = document.createElement('div');
     heading.className = 'group-heading';
     heading.innerHTML = `
       <h2 class="group-title">${escapeHtml(group.name)}</h2>
-      <span class="group-subtitle">${escapeHtml(group.subtitle)}</span>
+      <span class="group-subtitle">${escapeHtml(subtitleText)}</span>
     `;
     section.appendChild(heading);
 
-    const grid = document.createElement('div');
-    grid.className = 'menu-grid';
-
-    for (const item of items) {
-      grid.appendChild(createMenuCard(item));
+    if (isDessertGroup && state.dessertBoard.note) {
+      const banner = document.createElement('div');
+      banner.className = 'whiteboard-banner';
+      banner.textContent = `今日白板公告：${state.dessertBoard.note}`;
+      section.appendChild(banner);
     }
 
-    section.appendChild(grid);
+    if (isDessertGroup && items.length === 0) {
+      const emptyBox = document.createElement('div');
+      emptyBox.className = 'whiteboard-empty';
+      emptyBox.innerHTML = state.boardLoaded
+        ? `<p>今日手作甜點以櫃檯現場小白板公告為準</p><p>目前尚未上架線上甜點品項，歡迎直接洽詢門市人員</p>`
+        : `<p>正在讀取今日櫃檯甜點小白板...</p>`;
+      section.appendChild(emptyBox);
+    } else {
+      const grid = document.createElement('div');
+      grid.className = 'menu-grid';
+      for (const item of items) {
+        grid.appendChild(createMenuCard(item));
+      }
+      section.appendChild(grid);
+    }
+
     els.menuContainer.appendChild(section);
   }
 }
 
 function createMenuCard(item) {
   const card = document.createElement('article');
-  card.className = 'menu-card';
+  card.className = `menu-card${item.soldOut ? ' is-sold-out' : ''}`;
 
   const displayPrice = getUnitDisplayPrice(item);
   const showDiscounted = state.diningMode === 'takeout' && item.isDrink;
   const tagClass = item.tag === '招牌' || item.tag === '人氣' || item.tag === '限量' ? 'item-tag' : 'item-tag item-tag--subtle';
+
+  const actionsHtml = item.soldOut
+    ? '<span class="sold-out-pill">今日售完</span>'
+    : `
+      ${!item.isDrink && !item.canHeat ? '<button type="button" class="quick-add-btn" data-action="quick">＋直接加</button>' : ''}
+      <button type="button" class="add-btn" data-action="customize">${item.isDrink || item.canHeat ? '選擇規格' : '備註／數量'}</button>
+    `;
 
   card.innerHTML = `
     <div>
@@ -349,23 +393,22 @@ function createMenuCard(item) {
     </div>
     <div class="card-bottom">
       <span class="card-specs">${escapeHtml(buildSpecLine(item))}</span>
-      <div class="card-actions">
-        ${!item.isDrink && !item.canHeat ? '<button type="button" class="quick-add-btn" data-action="quick">＋直接加</button>' : ''}
-        <button type="button" class="add-btn" data-action="customize">${item.isDrink || item.canHeat ? '選擇規格' : '備註／數量'}</button>
-      </div>
+      <div class="card-actions">${actionsHtml}</div>
     </div>
   `;
 
-  card.querySelector('[data-action="customize"]').addEventListener('click', () => {
-    openCustomizeDialog(item);
-  });
-
-  const quickBtn = card.querySelector('[data-action="quick"]');
-  if (quickBtn) {
-    quickBtn.addEventListener('click', () => {
-      addOrUpdateCartItem(item, getDefaultOptions(item), '', 1);
-      showToast(`已加入「${item.name}」`);
+  if (!item.soldOut) {
+    card.querySelector('[data-action="customize"]')?.addEventListener('click', () => {
+      openCustomizeDialog(item);
     });
+
+    const quickBtn = card.querySelector('[data-action="quick"]');
+    if (quickBtn) {
+      quickBtn.addEventListener('click', () => {
+        addOrUpdateCartItem(item, getDefaultOptions(item), '', 1);
+        showToast(`已加入「${item.name}」`);
+      });
+    }
   }
 
   return card;
@@ -379,12 +422,12 @@ function renderHeaderMeta() {
   if (state.diningMode === 'dine-in') {
     els.tableField.classList.remove('is-hidden');
     els.customerField.classList.add('is-hidden');
-    els.diningNotice.textContent = '內用低消為每人一杯飲品，不收服務費；甜點每日限量，售完為止。';
+    els.diningNotice.textContent = '內用低消為每人一杯飲品，不收服務費；每日甜點依櫃檯現場小白板供應為準。';
     els.panelMeta.textContent = `內用・桌號 ${state.tableNo}`;
   } else {
     els.tableField.classList.add('is-hidden');
     els.customerField.classList.remove('is-hidden');
-    els.diningNotice.textContent = `外帶模式：飲品每杯自動折抵 ${TAKEOUT_DRINK_DISCOUNT} 元，現場叫號取餐。`;
+    els.diningNotice.textContent = `外帶模式：飲品每杯自動折抵 ${TAKEOUT_DRINK_DISCOUNT} 元，現場叫號取餐；每日甜點依現場小白板為準。`;
     const who = state.customerName.trim() ? `・${state.customerName.trim()}` : '';
     els.panelMeta.textContent = `外帶${who}`;
   }
@@ -449,13 +492,6 @@ function renderCart() {
     els.takeoutDiscountAmount.textContent = `-${formatPrice(totals.takeoutDiscount)}`;
   } else {
     els.takeoutDiscountRow.classList.add('is-hidden');
-  }
-
-  if (totals.memberDiscount > 0) {
-    els.memberDiscountRow.classList.remove('is-hidden');
-    els.memberDiscountAmount.textContent = `-${formatPrice(totals.memberDiscount)}`;
-  } else {
-    els.memberDiscountRow.classList.add('is-hidden');
   }
 
   els.totalAmount.textContent = formatPrice(totals.total);
@@ -700,6 +736,15 @@ function updateModalPriceButton() {
 async function submitOrder() {
   if (state.cart.length === 0 || state.isSubmitting) return;
 
+  // 送出前再次檢查點餐單內是否有已下架或售完的白板甜點
+  for (const entry of state.cart) {
+    const item = getMenuItem(entry.itemId);
+    if (!item || item.soldOut) {
+      showToast(`「${item?.name || '部分甜點'}」已售完或下架，請先移除後再送出`);
+      return;
+    }
+  }
+
   state.isSubmitting = true;
   els.submitOrderBtn.disabled = true;
   els.submitOrderBtn.textContent = '送出訂單中...';
@@ -715,7 +760,7 @@ async function submitOrder() {
     tableNo: state.tableNo,
     customerName: state.customerName.trim(),
     diningLabel,
-    isMember: state.isMember,
+    isMember: false,
     note: els.orderNote.value.trim(),
     totals,
     items: state.cart.map((entry) => {
@@ -745,7 +790,7 @@ async function submitOrder() {
       status: data.status,
       diningMode: data.diningMode,
       diningLabel: data.diningLabel,
-      isMember: data.isMember,
+      isMember: Boolean(data.isMember),
       note: data.note,
       items: data.items,
       totals: data.totals
@@ -772,19 +817,34 @@ async function submitOrder() {
   }
 }
 
-async function refreshSingleOrderStatus(order) {
-  const nextStatus = await fetchCustomerOrderStatus(order);
-  if (nextStatus) {
-    order.status = nextStatus;
+function applyLatestOrderToLocal(target, latest) {
+  if (!latest) return false;
+  let changed = false;
+  if (latest.status && latest.status !== target.status) {
+    target.status = latest.status;
+    changed = true;
   }
+  if (typeof latest.isMember === 'boolean' && latest.isMember !== target.isMember) {
+    target.isMember = latest.isMember;
+    changed = true;
+  }
+  if (latest.totals && JSON.stringify(latest.totals) !== JSON.stringify(target.totals)) {
+    target.totals = latest.totals;
+    changed = true;
+  }
+  return changed;
+}
+
+async function refreshSingleOrderStatus(order) {
+  const latest = await fetchCustomerOrderSnapshot(order);
+  applyLatestOrderToLocal(order, latest);
   return order;
 }
 
 async function startReceiptStatusWatch(receipt) {
   stopStatusPolling();
-  state.unsubscribeStatus = await subscribeCustomerOrderStatus(receipt, (nextStatus) => {
-    if (nextStatus && nextStatus !== receipt.status) {
-      receipt.status = nextStatus;
+  state.unsubscribeStatus = await subscribeCustomerOrderStatus(receipt, (latest) => {
+    if (applyLatestOrderToLocal(receipt, latest)) {
       saveMyOrders();
       if (els.receiptDialog.open && state.lastReceipt?.orderNo === receipt.orderNo) {
         renderReceipt(receipt);
@@ -834,7 +894,7 @@ function renderReceipt(receipt) {
 
     <div class="receipt-meta-grid">
       <div>用餐方式：${escapeHtml(receipt.diningLabel)}</div>
-      <div>會員身分：${receipt.isMember ? '來發會員' : '一般顧客'}</div>
+      <div>會員身分：${receipt.isMember ? '來發會員（門市已認定）' : '待櫃檯核對'}</div>
       <div>品項件數：共 ${totals.totalQty} 件</div>
       <div>服務費：免收</div>
     </div>
@@ -999,7 +1059,7 @@ function initEvents() {
     });
   });
 
-  // 桌號、取餐人、會員勾選
+  // 桌號、取餐人
   els.tableSelect.addEventListener('change', (e) => {
     state.tableNo = e.target.value;
     renderHeaderMeta();
@@ -1008,12 +1068,6 @@ function initEvents() {
   els.customerName.addEventListener('input', (e) => {
     state.customerName = e.target.value;
     renderHeaderMeta();
-  });
-
-  els.memberCheckbox.addEventListener('change', (e) => {
-    state.isMember = e.target.checked;
-    renderCart();
-    showToast(state.isMember ? '已套用來發會員優惠（每件折 10 元）' : '已取消會員優惠');
   });
 
   // 搜尋
@@ -1128,6 +1182,15 @@ function init() {
   renderCategoryTabs();
   renderMenu();
   renderCart();
+
+  // 即時訂閱今日甜點小白板
+  subscribeDessertBoard((board) => {
+    state.dessertBoard = board || { items: [], note: '', updatedAt: '' };
+    state.boardLoaded = true;
+    // 若點餐單內有已從白板移除的品項，仍於送出前提醒，並即時重繪菜單與金額
+    renderMenu();
+    renderCart();
+  });
 }
 
 init();

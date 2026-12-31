@@ -82,6 +82,10 @@
             <span id="connText">連線中</span>
           </span>
 
+          <button type="button" class="ghost-btn board-open-btn" id="openBoardBtn">
+            今日甜點白板 <span class="count-badge" id="boardActiveCount">0</span>
+          </button>
+
           <button type="button" class="ghost-btn" id="soundToggleBtn" aria-pressed="true">
             提示音：開啟
           </button>
@@ -149,6 +153,83 @@
       <section class="orders-grid" id="ordersGrid" aria-label="訂單列表"></section>
     </main>
   </div>
+
+  <!-- 今日甜點白板管理 Dialog -->
+  <dialog id="boardDialog" class="modal-dialog board-dialog" aria-labelledby="boardDialogTitle">
+    <div class="modal-card board-card">
+      <div class="modal-header">
+        <div>
+          <span class="modal-category">TODAY'S DESSERT WHITEBOARD</span>
+          <h3 class="modal-title" id="boardDialogTitle">今日甜點小白板管理</h3>
+          <p class="modal-desc">顧客端「每日手作甜點」將完全依此處發布的品項與售完狀態即時顯示。</p>
+        </div>
+        <button type="button" class="icon-close-btn" data-close-dialog aria-label="關閉視窗">✕</button>
+      </div>
+
+      <div class="modal-body board-body">
+        <!-- 白板公告 -->
+        <div class="board-block">
+          <label for="boardNoteInput" class="option-group-label">
+            <span>今日白板公告（選填）</span>
+            <span class="option-group-hint" id="boardUpdatedHint">尚未發布</span>
+          </label>
+          <input
+            type="text"
+            id="boardNoteInput"
+            class="text-control full-width"
+            placeholder="例如：肉桂捲下午兩點第二批出爐、今日提拉米蘇使用格蘭利威威士忌"
+            maxlength="100"
+          />
+        </div>
+
+        <!-- 快速加入常用甜點 -->
+        <div class="board-block">
+          <div class="option-group-label">
+            <span>常用手作甜點快速加入</span>
+            <button type="button" class="text-link-btn" id="loadAllPresetsBtn">一鍵全部加入</button>
+          </div>
+          <div class="preset-chips" id="presetChips"></div>
+        </div>
+
+        <!-- 新增當日限定甜點 -->
+        <form id="addCustomDessertForm" class="board-block custom-dessert-form">
+          <div class="option-group-label">
+            <span>新增當日限定甜點</span>
+            <span class="option-group-hint">輸入後點「加入白板」</span>
+          </div>
+          <div class="custom-dessert-row">
+            <input type="text" id="newDessertName" class="text-control" placeholder="甜點名稱（例：藍莓戚風）" maxlength="36" required />
+            <input type="number" id="newDessertPrice" class="text-control price-input" placeholder="價格" min="0" max="9999" required />
+            <input type="text" id="newDessertTag" class="text-control tag-input" placeholder="標籤（選填）" maxlength="8" />
+          </div>
+          <div class="custom-dessert-row">
+            <input type="text" id="newDessertDesc" class="text-control full-width" placeholder="風味說明（選填，例：手工藍莓果醬搭法芙娜鮮奶油）" maxlength="90" />
+          </div>
+          <div class="custom-dessert-actions">
+            <label class="heat-check">
+              <input type="checkbox" id="newDessertCanHeat" />
+              <span>提供「微烤加熱」選項（如肉桂捲、可麗露）</span>
+            </label>
+            <button type="submit" class="secondary-btn">＋加入白板</button>
+          </div>
+        </form>
+
+        <!-- 今日白板目前品項列表 -->
+        <div class="board-block">
+          <div class="option-group-label">
+            <span>今日白板品項（<span id="boardDraftCount">0</span>）</span>
+            <button type="button" class="text-link-btn" id="clearBoardDraftBtn">清空今日白板</button>
+          </div>
+          <div class="board-items-list" id="boardItemsList"></div>
+        </div>
+      </div>
+
+      <div class="modal-footer board-footer">
+        <button type="button" class="secondary-btn" data-close-dialog>取消</button>
+        <button type="button" class="primary-btn" id="publishBoardBtn">儲存並發布至點餐頁</button>
+      </div>
+    </div>
+  </dialog>
 
   <!-- 單張工作單列印用隱藏區 -->
   <div id="printTicketRoot" class="print-ticket-root" aria-hidden="true"></div>
