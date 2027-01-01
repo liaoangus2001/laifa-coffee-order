@@ -1,11 +1,13 @@
 import {
   CATEGORIES,
+  ROAST_LEVELS,
   TEMP_LABELS,
   ICE_OPTIONS,
   SUGAR_OPTIONS,
   DRINK_ADDONS,
   DESSERT_HEAT_OPTIONS,
-  TAKEOUT_DRINK_DISCOUNT
+  getDrinkAddonPrice,
+  isCoffeeItem
 } from './menu-data.js';
 import { STORES, getStoreFromUrl } from './stores.js';
 import {
@@ -40,7 +42,7 @@ const state = {
   customerName: '',
   activeCategory: 'all',
   searchQuery: '',
-  storeMenu: getDefaultStoreMenu(),
+  storeMenu: getDefaultStoreMenu(STORE_ID || 'wall'),
   menuLoaded: false,
   cart: STORE_ID ? loadJSON(STORAGE_KEYS.CART, []) : [],
   myOrders: STORE_ID ? loadJSON(STORAGE_KEYS.MY_ORDERS, []) : [],
@@ -59,11 +61,13 @@ const els = {
   brandTitle: document.getElementById('brandTitle'),
   brandSubtitle: document.getElementById('brandSubtitle'),
   switchBtns: document.querySelectorAll('.switch-btn'),
+  takeoutDiscountPill: document.getElementById('takeoutDiscountPill'),
   tableField: document.getElementById('tableField'),
   tableSelect: document.getElementById('tableSelect'),
   customerField: document.getElementById('customerField'),
   customerName: document.getElementById('customerName'),
   diningNotice: document.getElementById('diningNotice'),
+  discountPolicyNotice: document.getElementById('discountPolicyNotice'),
   categoryTabs: document.getElementById('categoryTabs'),
   searchInput: document.getElementById('searchInput'),
   searchClear: document.getElementById('searchClear'),
@@ -160,17 +164,39 @@ function getMenuItem(itemId) {
   return getAllMenuItems().find((item) => item.id === itemId);
 }
 
-function getUnitDisplayPrice(item) {
-  if (state.diningMode === 'takeout' && item.isDrink) {
-    return Math.max(0, item.price - TAKEOUT_DRINK_DISCOUNT);
+function getStoreTakeoutDiscount() {
+  return Number(state.store?.takeoutDrinkDiscount ?? 20);
+}
+
+function getAvailableRoastLevels() {
+  const avail = state.storeMenu.roastAvailability || { 淺焙: true, 中焙: true, 深焙: true };
+  return ROAST_LEVELS.filter((r) => avail[r] !== false);
+}
+
+function getItemBasePrice(item, sizeLabel = '') {
+  if (Array.isArray(item.sizes) && item.sizes.length) {
+    const matched = item.sizes.find((s) => s.label === sizeLabel) || item.sizes[0];
+    return Number(matched.price) || 0;
   }
-  return item.price;
+  return Number(item.price) || 0;
+}
+
+function getUnitDisplayPrice(item, sizeLabel = '') {
+  const base = getItemBasePrice(item, sizeLabel);
+  const takeoutOff = getStoreTakeoutDiscount();
+  if (state.diningMode === 'takeout' && item.isDrink && takeoutOff > 0) {
+    return Math.max(0, base - takeoutOff);
+  }
+  return base;
 }
 
 function buildCartKey(itemId, options, note) {
   const addonsKey = [...(options.addons || [])].sort().join(',');
   return [
     itemId,
+    options.size || '',
+    options.roast || '',
+    options.choice || '',
     options.temp || '',
     options.ice || '',
     options.sugar || '',
@@ -181,29 +207,53 @@ function buildCartKey(itemId, options, note) {
 }
 
 function getDefaultOptions(item) {
-  if (item.isDrink) {
-    const temp = item.defaultTemp || item.temps[0];
-    let ice = '';
-    if (temp === 'iced') {
-      ice = item.iceAdjustable ? '少冰' : (item.fixedIceLabel || '固定冰量');
-    }
-    const sugar =
-      item.sugarMode === 'fixed'
-        ? item.fixedSugarLabel || '甜度固定'
-        : item.defaultSugar || '無糖';
-    return { temp, ice, sugar, addons: [] };
+  const opts = {};
+  if (Array.isArray(item.sizes) && item.sizes.length) {
+    opts.size = item.sizes[0].label;
   }
-  return {
-    heat: item.canHeat ? item.defaultHeat || '微烤加熱' : ''
-  };
+  if (Array.isArray(item.choices) && item.choices.length) {
+    opts.choice = item.choices[0];
+  }
+  if (item.isDrink) {
+    if (state.store?.supportsRoastLevel && item.roastSelectable) {
+      const roasts = getAvailableRoastLevels();
+      opts.roast = roasts[0] || '';
+    }
+    const temp = item.defaultTemp || item.temps?.[0] || 'iced';
+    opts.temp = temp;
+    opts.ice =
+      temp === 'iced'
+        ? item.iceAdjustable !== false
+          ? '少冰'
+          : item.fixedIceLabel || '固定冰量'
+        : '';
+    // 全門市規則：所有咖啡皆不可調整甜度
+    if (!isCoffeeItem(item) && item.sugarMode && item.sugarMode !== 'none') {
+      opts.sugar =
+        item.sugarMode === 'fixed'
+          ? item.fixedSugarLabel || '甜度固定'
+          : item.defaultSugar || '無糖';
+    } else {
+      opts.sugar = '';
+    }
+    opts.addons = [];
+    return opts;
+  }
+  if (item.category === 'dessert') {
+    opts.heat = item.canHeat ? item.defaultHeat || '微烤加熱' : '';
+  }
+  return opts;
 }
 
 function formatOptionsSummary(item, options) {
   const parts = [];
+  if (options.size) parts.push(options.size);
+  if (options.roast) parts.push(options.roast);
+  if (options.choice) parts.push(options.choice);
   if (item.isDrink) {
     if (options.temp) parts.push(TEMP_LABELS[options.temp] || options.temp);
     if (options.temp === 'iced' && options.ice) parts.push(options.ice);
-    if (options.sugar) parts.push(options.sugar);
+    if (options.sugar && !isCoffeeItem(item)) parts.push(options.sugar);
     if (options.addons?.length) {
       const addonNames = options.addons
         .map((id) => DRINK_ADDONS.find((a) => a.id === id)?.label)
@@ -217,13 +267,11 @@ function formatOptionsSummary(item, options) {
 }
 
 function getAddonsTotal(addons = []) {
-  return addons.reduce((sum, id) => {
-    const addon = DRINK_ADDONS.find((a) => a.id === id);
-    return sum + (addon ? addon.price : 0);
-  }, 0);
+  return addons.reduce((sum, id) => sum + getDrinkAddonPrice(id, state.store), 0);
 }
 
 function calculateTotals() {
+  const takeoutOff = getStoreTakeoutDiscount();
   let subtotal = 0;
   let takeoutDiscount = 0;
   let totalQty = 0;
@@ -232,13 +280,13 @@ function calculateTotals() {
   for (const entry of state.cart) {
     const item = getMenuItem(entry.itemId);
     if (!item) continue;
-    const unitBase = item.price + getAddonsTotal(entry.options.addons);
+    const unitBase = getItemBasePrice(item, entry.options.size) + getAddonsTotal(entry.options.addons);
     subtotal += unitBase * entry.qty;
     totalQty += entry.qty;
     if (item.isDrink) {
       drinkQty += entry.qty;
-      if (state.diningMode === 'takeout') {
-        takeoutDiscount += TAKEOUT_DRINK_DISCOUNT * entry.qty;
+      if (state.diningMode === 'takeout' && takeoutOff > 0) {
+        takeoutDiscount += takeoutOff * entry.qty;
       }
     }
   }
@@ -251,9 +299,21 @@ function calculateTotals() {
    渲染：分類頁籤與菜單列表
    ========================================================================== */
 
+function getVisibleCategories() {
+  const allItems = getAllMenuItems();
+  return CATEGORIES.filter((cat) => {
+    if (cat.id === 'all' || cat.id === 'dessert') return true;
+    return allItems.some((item) => item.category === cat.id);
+  });
+}
+
 function renderCategoryTabs() {
   els.categoryTabs.innerHTML = '';
-  for (const cat of CATEGORIES) {
+  const visibleCats = getVisibleCategories();
+  if (!visibleCats.some((c) => c.id === state.activeCategory)) {
+    state.activeCategory = 'all';
+  }
+  for (const cat of visibleCats) {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = `category-tab${state.activeCategory === cat.id ? ' is-active' : ''}`;
@@ -280,10 +340,27 @@ function filterItems() {
 }
 
 function buildSpecLine(item) {
+  const parts = [];
   if (item.isDrink) {
-    const tempText = item.temps.map((t) => TEMP_LABELS[t]).join('／');
-    const sugarText = item.sugarMode === 'fixed' ? item.fixedSugarLabel : '甜度可調';
-    return `${tempText}・${sugarText}`;
+    parts.push((item.temps || ['hot', 'iced']).map((t) => TEMP_LABELS[t]).join('／'));
+    if (state.store?.supportsRoastLevel && item.roastSelectable) {
+      const roasts = getAvailableRoastLevels();
+      parts.push(roasts.length ? `可選：${roasts.join('／')}` : '焙度依現場');
+    }
+    if (Array.isArray(item.sizes) && item.sizes.length) {
+      parts.push(item.sizes.map((s) => s.label).join('／'));
+    }
+    if (isCoffeeItem(item)) {
+      parts.push('無調糖');
+    } else if (item.sugarMode === 'fixed') {
+      parts.push(item.fixedSugarLabel || '甜度固定');
+    } else if (item.sugarMode === 'adjustable') {
+      parts.push('甜度可調');
+    }
+    return parts.join('・');
+  }
+  if (item.category === 'food') {
+    return item.choices?.length ? `口味：${item.choices.join('／')}` : '現點現做熱食';
   }
   return item.canHeat ? '每日限量・可微烤加熱' : '每日限量・冷藏供應';
 }
@@ -363,16 +440,23 @@ function createMenuCard(item) {
   const card = document.createElement('article');
   card.className = `menu-card${item.soldOut ? ' is-sold-out' : ''}`;
 
+  const hasSizes = Array.isArray(item.sizes) && item.sizes.length > 1;
   const displayPrice = getUnitDisplayPrice(item);
-  const showDiscounted = state.diningMode === 'takeout' && item.isDrink;
+  const takeoutOff = getStoreTakeoutDiscount();
+  const showDiscounted = state.diningMode === 'takeout' && item.isDrink && takeoutOff > 0;
   const tagClass = item.tag === '招牌' || item.tag === '人氣' || item.tag === '限量' ? 'item-tag' : 'item-tag item-tag--subtle';
+  const needsCustomize = Boolean(item.isDrink || item.canHeat || item.choices?.length || hasSizes);
 
   const actionsHtml = item.soldOut
     ? '<span class="sold-out-pill">今日售完</span>'
     : `
-      ${!item.isDrink && !item.canHeat ? '<button type="button" class="quick-add-btn" data-action="quick">＋直接加</button>' : ''}
-      <button type="button" class="add-btn" data-action="customize">${item.isDrink || item.canHeat ? '選擇規格' : '備註／數量'}</button>
+      ${!needsCustomize ? '<button type="button" class="quick-add-btn" data-action="quick">＋直接加</button>' : ''}
+      <button type="button" class="add-btn" data-action="customize">${needsCustomize ? '選擇規格' : '備註／數量'}</button>
     `;
+
+  const priceHtml = hasSizes
+    ? `<span class="card-price price-num">${formatPrice(getUnitDisplayPrice(item, item.sizes[0].label))}～${formatPrice(getUnitDisplayPrice(item, item.sizes[item.sizes.length - 1].label))}</span>`
+    : `${showDiscounted ? `<span class="card-price-orig price-num">${formatPrice(item.price)}</span>` : ''}<span class="card-price price-num">${formatPrice(displayPrice)}</span>`;
 
   card.innerHTML = `
     <div>
@@ -382,8 +466,7 @@ function createMenuCard(item) {
           ${item.tag ? `<span class="${tagClass}">${escapeHtml(item.tag)}</span>` : ''}
         </div>
         <div class="card-price-block">
-          ${showDiscounted ? `<span class="card-price-orig price-num">${formatPrice(item.price)}</span>` : ''}
-          <span class="card-price price-num">${formatPrice(displayPrice)}</span>
+          ${priceHtml}
         </div>
       </div>
       <p class="card-desc">${escapeHtml(item.description)}</p>
@@ -416,15 +499,28 @@ function createMenuCard(item) {
    ========================================================================== */
 
 function renderHeaderMeta() {
+  const takeoutOff = getStoreTakeoutDiscount();
+  els.takeoutDiscountPill.classList.toggle('is-hidden', takeoutOff <= 0);
+  if (takeoutOff > 0) {
+    els.takeoutDiscountPill.textContent = `飲品折 ${takeoutOff}`;
+  }
+  els.discountPolicyNotice.textContent =
+    state.store?.discountPolicy?.noticeText || '來發會員優惠由門市人員核對認定';
+
   if (state.diningMode === 'dine-in') {
     els.tableField.classList.remove('is-hidden');
     els.customerField.classList.add('is-hidden');
-    els.diningNotice.textContent = '內用低消為每人一杯飲品，不收服務費；每日甜點依櫃檯現場小白板供應為準。';
+    els.diningNotice.textContent =
+      state.store?.diningNoticeOverride ||
+      '內用低消為每人一杯飲品，不收服務費；每日甜點依櫃檯現場小白板供應為準。';
     els.panelMeta.textContent = `內用・桌號 ${state.tableNo}`;
   } else {
     els.tableField.classList.add('is-hidden');
     els.customerField.classList.remove('is-hidden');
-    els.diningNotice.textContent = `外帶模式：飲品每杯自動折抵 ${TAKEOUT_DRINK_DISCOUNT} 元，現場叫號取餐；每日甜點依現場小白板為準。`;
+    els.diningNotice.textContent =
+      takeoutOff > 0
+        ? `外帶模式：飲品每杯自動折抵 ${takeoutOff} 元，現場叫號取餐；每日甜點依現場小白板為準。`
+        : state.store?.diningNoticeOverride || '外帶模式：現場叫號取餐；每日甜點依現場小白板為準。';
     const who = state.customerName.trim() ? `・${state.customerName.trim()}` : '';
     els.panelMeta.textContent = `外帶${who}`;
   }
@@ -447,7 +543,7 @@ function renderCart() {
       const item = getMenuItem(entry.itemId);
       if (!item) continue;
 
-      const unitBase = item.price + getAddonsTotal(entry.options.addons);
+      const unitBase = getItemBasePrice(item, entry.options.size) + getAddonsTotal(entry.options.addons);
       const lineBaseTotal = unitBase * entry.qty;
       const specText = formatOptionsSummary(item, entry.options);
 
@@ -581,27 +677,92 @@ function renderCustomizeOptions(item, opts) {
   const body = els.customOptionsBody;
   body.innerHTML = '';
 
+  // 0. 容量／尺寸選擇（如 300cc / 480cc）
+  if (Array.isArray(item.sizes) && item.sizes.length) {
+    body.appendChild(
+      createRadioGroup(
+        'size',
+        '容量尺寸',
+        '必選',
+        item.sizes.map((s) => ({
+          value: s.label,
+          label: `${s.label}（${formatPrice(getUnitDisplayPrice(item, s.label))}）`
+        })),
+        opts.size || item.sizes[0].label
+      )
+    );
+  }
+
+  // 0.5 餐點口味選擇（如 豬肉 / 全素）
+  if (Array.isArray(item.choices) && item.choices.length) {
+    body.appendChild(
+      createRadioGroup(
+        'choice',
+        item.choicesLabel || '口味選擇',
+        '必選',
+        item.choices.map((c) => ({ value: c, label: c })),
+        opts.choice || item.choices[0]
+      )
+    );
+  }
+
   if (item.isDrink) {
+    // 0.8 咖啡豆烘焙度選擇（來發咖啡鶯專屬，依員工端開關動態顯示可用焙度）
+    if (state.store?.supportsRoastLevel && item.roastSelectable) {
+      const availRoasts = getAvailableRoastLevels();
+      const unavailableRoasts = ROAST_LEVELS.filter((r) => !availRoasts.includes(r));
+      const hint = unavailableRoasts.length
+        ? `今日無供應：${unavailableRoasts.join('、')}`
+        : '必選';
+      if (availRoasts.length > 0) {
+        const defaultRoast = availRoasts.includes(opts.roast) ? opts.roast : availRoasts[0];
+        body.appendChild(
+          createRadioGroup(
+            'roast',
+            '咖啡豆烘焙度',
+            hint,
+            availRoasts.map((r) => ({ value: r, label: r })),
+            defaultRoast
+          )
+        );
+      } else {
+        body.appendChild(
+          createRadioGroup(
+            'roast',
+            '咖啡豆烘焙度',
+            '今日豆單由現場調配',
+            [{ value: '現場調配焙度', label: '現場調配焙度' }],
+            '現場調配焙度'
+          )
+        );
+      }
+    }
+
     // 1. 冷熱選擇
+    const temps = item.temps?.length ? item.temps : ['hot', 'iced'];
     body.appendChild(
       createRadioGroup(
         'temp',
         '溫度',
-        item.temps.length === 1 ? '此品項溫度固定' : '必選',
-        item.temps.map((t) => ({ value: t, label: TEMP_LABELS[t] })),
+        temps.length === 1 ? '此品項溫度固定' : '必選',
+        temps.map((t) => ({ value: t, label: TEMP_LABELS[t] })),
         opts.temp
       )
     );
 
-    // 2. 冰量選擇（依溫度動態顯示）
+    // 2. 冰量選擇（全門市統一僅提供：正常冰／少冰／去冰）
     const iceFieldset = createRadioGroup(
       'ice',
       '冰量',
-      item.iceAdjustable ? '必選' : '固定比例',
-      item.iceAdjustable
+      item.iceAdjustable !== false ? '必選' : '固定比例',
+      item.iceAdjustable !== false
         ? ICE_OPTIONS.map((v) => ({ value: v, label: v }))
         : [{ value: item.fixedIceLabel || '固定冰量', label: item.fixedIceLabel || '固定冰量' }],
-      item.iceAdjustable ? (opts.ice || '少冰') : (item.fixedIceLabel || '固定冰量')
+      item.iceAdjustable !== false
+        ? ICE_OPTIONS.includes(opts.ice)
+          ? opts.ice
+          : '少冰'
+        : item.fixedIceLabel || '固定冰量'
     );
     iceFieldset.id = 'iceOptionGroup';
     if (opts.temp !== 'iced') {
@@ -609,22 +770,24 @@ function renderCustomizeOptions(item, opts) {
     }
     body.appendChild(iceFieldset);
 
-    // 3. 甜度選擇
-    const sugarList =
-      item.sugarMode === 'fixed'
-        ? [{ value: item.fixedSugarLabel || '甜度固定', label: item.fixedSugarLabel || '甜度固定' }]
-        : SUGAR_OPTIONS.map((v) => ({ value: v, label: v }));
-    body.appendChild(
-      createRadioGroup(
-        'sugar',
-        '甜度',
-        item.sugarMode === 'fixed' ? '此品項甜度固定' : '必選',
-        sugarList,
-        opts.sugar || sugarList[0].value
-      )
-    );
+    // 3. 甜度選擇（全門市規則：所有咖啡皆不可調整甜度，不顯示甜度選項）
+    if (!isCoffeeItem(item) && item.sugarMode && item.sugarMode !== 'none') {
+      const sugarList =
+        item.sugarMode === 'fixed'
+          ? [{ value: item.fixedSugarLabel || '甜度固定', label: item.fixedSugarLabel || '甜度固定' }]
+          : SUGAR_OPTIONS.map((v) => ({ value: v, label: v }));
+      body.appendChild(
+        createRadioGroup(
+          'sugar',
+          '甜度',
+          item.sugarMode === 'fixed' ? '此品項甜度固定' : '必選',
+          sugarList,
+          opts.sugar || sugarList[0].value
+        )
+      );
+    }
 
-    // 4. 加選項目
+    // 4. 加選項目（換燕麥奶依各店定價：鶯店 +$30、其餘四店 +$20）
     if (item.allowAddons?.length) {
       const addonFieldset = document.createElement('fieldset');
       addonFieldset.className = 'option-group';
@@ -639,19 +802,20 @@ function renderCustomizeOptions(item, opts) {
       for (const addonId of item.allowAddons) {
         const addon = DRINK_ADDONS.find((a) => a.id === addonId);
         if (!addon) continue;
+        const addonPrice = getDrinkAddonPrice(addon.id, state.store);
         const checked = opts.addons?.includes(addon.id) ? 'checked' : '';
         const label = document.createElement('label');
         label.className = 'option-pill';
         label.innerHTML = `
           <input type="checkbox" name="addons" value="${addon.id}" ${checked} />
-          <span>${escapeHtml(addon.label)} +$${addon.price}</span>
+          <span>${escapeHtml(addon.label)} +$${addonPrice}</span>
         `;
         pills.appendChild(label);
       }
       addonFieldset.appendChild(pills);
       body.appendChild(addonFieldset);
     }
-  } else if (item.canHeat) {
+  } else if (item.category === 'dessert' && item.canHeat) {
     body.appendChild(
       createRadioGroup(
         'heat',
@@ -663,8 +827,8 @@ function renderCustomizeOptions(item, opts) {
     );
   }
 
-  // 監聽溫度與加選變動
-  body.addEventListener('change', (e) => {
+  // 監聽溫度、尺寸與加選變動
+  body.onchange = (e) => {
     if (e.target.name === 'temp') {
       const iceGroup = document.getElementById('iceOptionGroup');
       if (iceGroup) {
@@ -672,7 +836,7 @@ function renderCustomizeOptions(item, opts) {
       }
     }
     updateModalPriceButton();
-  });
+  };
 }
 
 function createRadioGroup(name, title, hint, choices, selectedValue) {
@@ -705,22 +869,33 @@ function createRadioGroup(name, title, hint, choices, selectedValue) {
 function readModalOptions() {
   const item = state.modalItem;
   const formData = new FormData(els.customizeForm);
+  const size = Array.isArray(item.sizes) && item.sizes.length ? (formData.get('size') || item.sizes[0].label) : '';
+  const choice =
+    Array.isArray(item.choices) && item.choices.length ? (formData.get('choice') || item.choices[0]) : '';
+
   if (item.isDrink) {
-    const temp = formData.get('temp') || item.defaultTemp;
+    const roast =
+      state.store?.supportsRoastLevel && item.roastSelectable ? (formData.get('roast') || '') : '';
+    const temp = formData.get('temp') || item.defaultTemp || item.temps?.[0] || 'iced';
     const ice = temp === 'iced' ? (formData.get('ice') || '少冰') : '';
-    const sugar = formData.get('sugar') || item.defaultSugar || item.fixedSugarLabel || '';
+    const sugar =
+      !isCoffeeItem(item) && item.sugarMode && item.sugarMode !== 'none'
+        ? (formData.get('sugar') || item.defaultSugar || item.fixedSugarLabel || '')
+        : '';
     const addons = formData.getAll('addons');
-    return { temp, ice, sugar, addons };
+    return { size, roast, choice, temp, ice, sugar, addons };
   }
   return {
-    heat: item.canHeat ? (formData.get('heat') || '微烤加熱') : ''
+    size,
+    choice,
+    heat: item.category === 'dessert' && item.canHeat ? (formData.get('heat') || '微烤加熱') : ''
   };
 }
 
 function updateModalPriceButton() {
   if (!state.modalItem) return;
   const opts = readModalOptions();
-  const unitPrice = getUnitDisplayPrice(state.modalItem) + getAddonsTotal(opts.addons);
+  const unitPrice = getUnitDisplayPrice(state.modalItem, opts.size) + getAddonsTotal(opts.addons);
   const sum = unitPrice * state.modalQty;
   const actionLabel = state.editingCartKey ? '更新點餐項目' : '加入點餐單';
   els.modalConfirmBtn.textContent = `${actionLabel}・${formatPrice(sum)}`;
@@ -762,11 +937,12 @@ async function submitOrder() {
     totals,
     items: state.cart.map((entry) => {
       const item = getMenuItem(entry.itemId);
-      const unitPrice = item.price + getAddonsTotal(entry.options.addons);
+      const unitPrice = getItemBasePrice(item, entry.options.size) + getAddonsTotal(entry.options.addons);
       return {
         itemId: entry.itemId,
         name: item.name,
         isDrink: Boolean(item.isDrink),
+        size: entry.options.size || '',
         qty: entry.qty,
         addons: entry.options.addons || [],
         spec: formatOptionsSummary(item, entry.options),
@@ -896,6 +1072,7 @@ function renderReceipt(receipt) {
   const statusKey = receipt.status || 'pending';
   const statusText = CUSTOMER_STATUS_TEXT[statusKey] || '等待櫃檯接單中';
 
+  const policy = state.store?.discountPolicy || { label: '來發會員優惠', shortTag: '已認定會員' };
   els.receiptContent.innerHTML = `
     <div class="receipt-shop">
       <h4 class="receipt-shop-name">${escapeHtml(state.store.name)}｜${escapeHtml(state.store.englishName)}</h4>
@@ -908,7 +1085,7 @@ function renderReceipt(receipt) {
 
     <div class="receipt-meta-grid">
       <div>用餐方式：${escapeHtml(receipt.diningLabel)}</div>
-      <div>會員身分：${receipt.isMember ? '來發會員（門市已認定）' : '待櫃檯核對'}</div>
+      <div>優惠折抵：${receipt.isMember ? escapeHtml(policy.shortTag) : '待櫃檯核對'}</div>
       <div>品項件數：共 ${totals.totalQty} 件</div>
       <div>服務費：免收</div>
     </div>
@@ -942,7 +1119,7 @@ function renderReceipt(receipt) {
       }
       ${
         totals.memberDiscount > 0
-          ? `<div class="summary-row summary-discount"><span>來發會員優惠</span><span class="price-num">-${formatPrice(totals.memberDiscount)}</span></div>`
+          ? `<div class="summary-row summary-discount"><span>${escapeHtml(policy.label)}</span><span class="price-num">-${formatPrice(totals.memberDiscount)}</span></div>`
           : ''
       }
       <div class="summary-divider"></div>
@@ -975,7 +1152,8 @@ function formatReceiptPlainText(receipt) {
     lines.push(`外帶飲品折抵：-${formatPrice(receipt.totals.takeoutDiscount)}`);
   }
   if (receipt.totals.memberDiscount > 0) {
-    lines.push(`來發會員優惠：-${formatPrice(receipt.totals.memberDiscount)}`);
+    const label = state.store?.discountPolicy?.label || '來發會員優惠';
+    lines.push(`${label}：-${formatPrice(receipt.totals.memberDiscount)}`);
   }
   lines.push(`應付總計：${formatPrice(receipt.totals.total)}`);
   if (receipt.note) lines.push(`整筆備註：${receipt.note}`);
@@ -1017,7 +1195,7 @@ function renderHistoryDialog() {
           .join('')}
       </ul>
       <div class="history-entry-bottom">
-        <span>共 ${rec.totals.totalQty} 件${rec.isMember ? '・來發會員' : ''}</span>
+        <span>共 ${rec.totals.totalQty} 件${rec.isMember ? `・${escapeHtml(state.store?.discountPolicy?.shortTag || '已認定會員')}` : ''}</span>
         <span class="price-num">總計 ${formatPrice(rec.totals.total)}</span>
       </div>
     `;
@@ -1071,9 +1249,12 @@ function initEvents() {
       });
       renderMenu();
       renderCart();
+      const takeoutOff = getStoreTakeoutDiscount();
       showToast(
         state.diningMode === 'takeout'
-          ? `已切換外帶模式，飲品每杯折 ${TAKEOUT_DRINK_DISCOUNT} 元`
+          ? takeoutOff > 0
+            ? `已切換外帶模式，飲品每杯折 ${takeoutOff} 元`
+            : '已切換外帶模式'
           : '已切換內用模式'
       );
     });
@@ -1256,8 +1437,9 @@ function init() {
 
   // 即時訂閱本分店獨立全菜單與今日甜點小白板
   subscribeStoreMenu(STORE_ID, (menu) => {
-    state.storeMenu = menu || getDefaultStoreMenu();
+    state.storeMenu = menu || getDefaultStoreMenu(STORE_ID);
     state.menuLoaded = true;
+    renderCategoryTabs();
     renderMenu();
     renderCart();
   });

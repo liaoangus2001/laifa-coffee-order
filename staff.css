@@ -688,6 +688,39 @@
   padding-bottom: 2px;
 }
 
+/* 來發咖啡鶯：今日咖啡豆焙度供應開關 */
+.roast-panel {
+  padding: 12px 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-page);
+}
+
+.roast-toggle-row {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.roast-toggle-btn {
+  flex: 1 1 110px;
+  padding: 8px 12px;
+  border: 1px solid var(--accent-discount);
+  border-radius: var(--radius-sm);
+  background: #f1f7f2;
+  color: var(--accent-discount);
+  font-size: 0.94rem;
+  font-weight: 700;
+  transition: all 0.14s ease;
+}
+
+.roast-toggle-btn.is-off {
+  border-color: var(--accent-seal);
+  background: #fdf2f2;
+  color: var(--accent-seal);
+  text-decoration: line-through;
+}
+
 .edit-order-meta-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));

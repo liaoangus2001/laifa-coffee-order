@@ -30,7 +30,7 @@ TAKEOUT_DRINK_DISCOUNT = 20
 MEMBER_ITEM_DISCOUNT = 10
 
 VALID_STATUSES = {"pending", "preparing", "ready", "completed", "cancelled"}
-VALID_CATEGORIES = {"black", "latte", "pour-over", "tea", "dessert"}
+VALID_CATEGORIES = {"black", "latte", "pour-over", "tea", "food", "dessert"}
 STORE_PREFIXES = {
     "wall": ("來發咖啡城", "城"),
     "good": ("來發咖啡佳", "佳"),
@@ -166,7 +166,7 @@ def save_store_menu(store_id: str, payload: dict) -> dict:
         category = str(it.get("category") or "black").strip()
         if category not in VALID_CATEGORIES:
             category = "black"
-        is_drink = category != "dessert"
+        is_drink = category not in ("dessert", "food")
         price = max(0, min(9999, int(it.get("price") or 0)))
         item_id = str(it.get("id") or f"item-{idx + 1}").strip()[:48]
 
@@ -176,15 +176,20 @@ def save_store_menu(store_id: str, payload: dict) -> dict:
             "name": name,
             "price": price,
             "isDrink": is_drink,
+            "isCoffee": bool(it.get("isCoffee")) or category in ("black", "latte", "pour-over"),
             "tag": str(it.get("tag") or "").strip()[:14],
             "description": str(it.get("description") or "").strip()[:160],
             "soldOut": bool(it.get("soldOut")),
         }
+        if isinstance(it.get("sizes"), list) and it.get("sizes"):
+            item_obj["sizes"] = [{"label": str(s.get("label") or ""), "price": max(0, int(s.get("price") or 0))} for s in it["sizes"]]
+        if isinstance(it.get("choices"), list) and it.get("choices"):
+            item_obj["choices"] = [str(c) for c in it["choices"]]
+            item_obj["choicesLabel"] = str(it.get("choicesLabel") or "口味選擇")
         if is_drink:
             temps = it.get("temps") if isinstance(it.get("temps"), list) and it.get("temps") else ["hot", "iced"]
             temps = [t for t in temps if t in ("hot", "iced")] or ["hot", "iced"]
             default_temp = it.get("defaultTemp") if it.get("defaultTemp") in temps else temps[0]
-            sugar_mode = "fixed" if it.get("sugarMode") == "fixed" else "adjustable"
             addons = it.get("allowAddons") if isinstance(it.get("allowAddons"), list) else []
             item_obj.update(
                 {
@@ -192,21 +197,23 @@ def save_store_menu(store_id: str, payload: dict) -> dict:
                     "defaultTemp": default_temp,
                     "iceAdjustable": bool(it.get("iceAdjustable", True)),
                     "fixedIceLabel": str(it.get("fixedIceLabel") or ""),
-                    "sugarMode": sugar_mode,
+                    "sugarMode": "none" if item_obj["isCoffee"] else ("fixed" if it.get("sugarMode") == "fixed" else ("none" if it.get("sugarMode") == "none" else "adjustable")),
                     "defaultSugar": str(it.get("defaultSugar") or "無糖"),
                     "fixedSugarLabel": str(it.get("fixedSugarLabel") or "甜度固定"),
                     "allowAddons": [a for a in addons if a in ADDON_PRICES],
+                    "roastSelectable": bool(it.get("roastSelectable")),
                 }
             )
-        else:
+        elif category == "dessert":
             item_obj["canHeat"] = bool(it.get("canHeat"))
             item_obj["defaultHeat"] = "微烤加熱" if item_obj["canHeat"] else ""
 
         clean_items.append(item_obj)
 
+    roast_avail = payload.get("roastAvailability") or {"淺焙": True, "中焙": True, "深焙": store_id != "ying"}
     dessert_note = str(payload.get("dessertNote") or "").strip()[:140]
     now_str = datetime.now().strftime("%Y/%m/%d %H:%M")
-    menu_data = {"storeId": store_id, "items": clean_items, "dessertNote": dessert_note, "updatedAt": now_str}
+    menu_data = {"storeId": store_id, "items": clean_items, "roastAvailability": roast_avail, "dessertNote": dessert_note, "updatedAt": now_str}
     key = f"store_menu:{store_id}"
     with db_lock:
         conn = get_db()
@@ -216,7 +223,7 @@ def save_store_menu(store_id: str, payload: dict) -> dict:
             VALUES (?, ?, ?)
             ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at
             """,
-            (key, json.dumps({"items": clean_items, "dessertNote": dessert_note}, ensure_ascii=False), now_str),
+            (key, json.dumps({"items": clean_items, "roastAvailability": roast_avail, "dessertNote": dessert_note}, ensure_ascii=False), now_str),
         )
         conn.commit()
         conn.close()
@@ -649,8 +656,11 @@ class LaifaHandler(BaseHTTPRequestHandler):
                 subtotal = sum(int(it.get("lineTotal", int(it.get("unitPrice", 0)) * int(it.get("qty", 1)))) for it in clean_items)
                 total_qty = sum(int(it.get("qty", 1)) for it in clean_items)
                 drink_qty = sum(int(it.get("qty", 1)) for it in clean_items if it.get("isDrink", True))
-                takeout_discount = (drink_qty * TAKEOUT_DRINK_DISCOUNT) if new_dining_mode == "takeout" else 0
-                member_discount = (total_qty * MEMBER_ITEM_DISCOUNT) if new_is_member else 0
+                req_store = resolve_store_id(query)
+                takeout_unit = 0 if req_store == "ying" else TAKEOUT_DRINK_DISCOUNT
+                takeout_discount = (drink_qty * takeout_unit) if new_dining_mode == "takeout" else 0
+                discount_units = drink_qty if req_store == "ying" else total_qty
+                member_discount = (discount_units * MEMBER_ITEM_DISCOUNT) if new_is_member else 0
                 total = max(0, subtotal - takeout_discount - member_discount)
 
                 conn.execute(

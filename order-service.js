@@ -1,11 +1,15 @@
 /**
- * 統一訂單與全菜單資料服務層（支援五家分店完全獨立資料空間）
+ * 統一訂單與全菜單資料服務層（支援五家分店完全獨立資料空間與門市專屬優惠規則）
  * 1. Firebase 雲端模式：stores/{storeId}/settings/storeMenu、counters/{date}、orders/{orderId}
  * 2. 本機伺服器模式：/api/menu?store={storeId}、/api/orders?store={storeId} 等
  */
 
 import { firebaseConfig, isFirebaseConfigured } from './firebase-config.js';
-import { MENU_ITEMS, MEMBER_ITEM_DISCOUNT, TAKEOUT_DRINK_DISCOUNT } from './menu-data.js';
+import {
+  COFFEE_CATEGORIES,
+  getDefaultMenuItemsForStore,
+  getDefaultRoastAvailability
+} from './menu-data.js';
 import { getStoreById } from './stores.js';
 
 const FIREBASE_VERSION = '11.6.0';
@@ -22,9 +26,10 @@ export function getBackendMode() {
   return 'unconfigured';
 }
 
-export function getDefaultStoreMenu() {
+export function getDefaultStoreMenu(storeId = 'wall') {
   return {
-    items: MENU_ITEMS.map((it) => ({ ...it, soldOut: Boolean(it.soldOut) })),
+    items: getDefaultMenuItemsForStore(storeId),
+    roastAvailability: getDefaultRoastAvailability(storeId),
     dessertNote: '',
     updatedAt: ''
   };
@@ -74,35 +79,84 @@ function isStaffUser(user) {
   return user.providerData?.some((p) => p.providerId === 'password') || Boolean(user.email);
 }
 
-function normalizeStoreMenuDoc(raw) {
+function normalizeStoreMenuDoc(storeId, raw) {
   if (!raw || !Array.isArray(raw.items)) {
-    return getDefaultStoreMenu();
+    return getDefaultStoreMenu(storeId);
   }
+  const defaultRoasts = getDefaultRoastAvailability(storeId);
+  const roastAvailability = {
+    淺焙: raw.roastAvailability?.淺焙 !== undefined ? Boolean(raw.roastAvailability.淺焙) : defaultRoasts.淺焙,
+    中焙: raw.roastAvailability?.中焙 !== undefined ? Boolean(raw.roastAvailability.中焙) : defaultRoasts.中焙,
+    深焙: raw.roastAvailability?.深焙 !== undefined ? Boolean(raw.roastAvailability.深焙) : defaultRoasts.深焙
+  };
+
   return {
     items: raw.items.map((it) => {
-      const isDrink = it.category !== 'dessert';
-      return {
+      const category = it.category || 'black';
+      const isDrink = category !== 'dessert' && category !== 'food';
+      const isCoffee = Boolean(it.isCoffee) || COFFEE_CATEGORIES.has(category);
+      // 全門市規則：所有咖啡皆不可調整甜度
+      const sugarMode = isCoffee
+        ? 'none'
+        : it.sugarMode === 'fixed'
+          ? 'fixed'
+          : it.sugarMode === 'none'
+            ? 'none'
+            : 'adjustable';
+      const normalized = {
         ...it,
+        category,
         isDrink,
+        isCoffee,
         price: Number(it.price) || 0,
-        soldOut: Boolean(it.soldOut),
-        temps: isDrink ? (Array.isArray(it.temps) && it.temps.length ? it.temps : ['hot', 'iced']) : undefined,
-        defaultTemp: isDrink ? (it.defaultTemp || (it.temps?.[0] || 'iced')) : undefined,
-        iceAdjustable: isDrink ? (it.iceAdjustable !== false) : undefined,
-        sugarMode: isDrink ? (it.sugarMode === 'fixed' ? 'fixed' : 'adjustable') : undefined,
-        defaultSugar: isDrink ? (it.defaultSugar || '無糖') : undefined,
-        fixedSugarLabel: isDrink ? (it.fixedSugarLabel || '甜度固定') : undefined,
-        allowAddons: isDrink ? (Array.isArray(it.allowAddons) ? it.allowAddons : []) : undefined,
-        canHeat: !isDrink ? Boolean(it.canHeat) : undefined,
-        defaultHeat: !isDrink && it.canHeat ? '微烤加熱' : ''
+        soldOut: Boolean(it.soldOut)
       };
+      if (Array.isArray(it.sizes) && it.sizes.length) {
+        normalized.sizes = it.sizes.map((s) => ({
+          label: String(s.label || ''),
+          price: Number(s.price) || 0
+        }));
+      }
+      if (Array.isArray(it.choices) && it.choices.length) {
+        normalized.choices = it.choices.map((c) => String(c));
+        normalized.choicesLabel = it.choicesLabel || '口味選擇';
+      }
+      if (isDrink) {
+        normalized.temps = Array.isArray(it.temps) && it.temps.length ? it.temps : ['hot', 'iced'];
+        normalized.defaultTemp = normalized.temps.includes(it.defaultTemp)
+          ? it.defaultTemp
+          : normalized.temps[0];
+        normalized.iceAdjustable = it.iceAdjustable !== false;
+        normalized.fixedIceLabel = String(it.fixedIceLabel || '');
+        normalized.sugarMode = sugarMode;
+        normalized.defaultSugar = String(it.defaultSugar || '無糖');
+        normalized.fixedSugarLabel = String(it.fixedSugarLabel || '甜度固定');
+        normalized.allowAddons = Array.isArray(it.allowAddons) ? it.allowAddons : [];
+        normalized.roastSelectable = Boolean(it.roastSelectable);
+      } else if (category === 'dessert') {
+        normalized.canHeat = Boolean(it.canHeat);
+        normalized.defaultHeat = it.canHeat ? '微烤加熱' : '';
+      }
+      return normalized;
     }),
+    roastAvailability,
     dessertNote: raw.dessertNote || '',
     updatedAt: raw.updatedAt || ''
   };
 }
 
-export function recalculateOrderTotals(items, diningMode, isMember) {
+/**
+ * 依各分店規則計算訂單金額：
+ * - 外帶飲品折抵：依 store.takeoutDrinkDiscount（鶯店為 0，其餘四店為 20）
+ * - 門市認定優惠：
+ *   - 鶯店（美術館票根）：僅折抵飲品，每杯折 10 元（drinkQty * 10）
+ *   - 其餘四店（來發會員）：全品項每件折 10 元（totalQty * 10）
+ */
+export function recalculateOrderTotals(items, diningMode, isDiscountVerified, storeId = 'wall') {
+  const store = getStoreById(storeId);
+  const takeoutUnitDiscount = Number(store?.takeoutDrinkDiscount ?? 20);
+  const policy = store?.discountPolicy || { perUnit: 'item', amount: 10 };
+
   let subtotal = 0;
   let totalQty = 0;
   let drinkQty = 0;
@@ -115,14 +169,15 @@ export function recalculateOrderTotals(items, diningMode, isMember) {
       drinkQty += qty;
     }
   }
-  const takeoutDiscount = diningMode === 'takeout' ? drinkQty * TAKEOUT_DRINK_DISCOUNT : 0;
-  const memberDiscount = isMember ? totalQty * MEMBER_ITEM_DISCOUNT : 0;
+  const takeoutDiscount = diningMode === 'takeout' ? drinkQty * takeoutUnitDiscount : 0;
+  const discountUnits = policy.perUnit === 'drink' ? drinkQty : totalQty;
+  const memberDiscount = isDiscountVerified ? discountUnits * Number(policy.amount || 10) : 0;
   const total = Math.max(0, subtotal - takeoutDiscount - memberDiscount);
   return { subtotal, takeoutDiscount, memberDiscount, total, totalQty, drinkQty };
 }
 
 /* ==========================================================================
-   各分店獨立全菜單與今日甜點白板 API
+   各分店獨立全菜單、焙度開關與今日甜點白板 API
    ========================================================================== */
 
 export async function fetchStoreMenu(storeId) {
@@ -130,11 +185,11 @@ export async function fetchStoreMenu(storeId) {
   if (mode === 'local') {
     try {
       const res = await fetch(`/api/menu?store=${encodeURIComponent(storeId)}`);
-      if (res.ok) return normalizeStoreMenuDoc(await res.json());
+      if (res.ok) return normalizeStoreMenuDoc(storeId, await res.json());
     } catch {
       // 降級預設菜單
     }
-    return getDefaultStoreMenu();
+    return getDefaultStoreMenu(storeId);
   }
 
   if (mode === 'firebase') {
@@ -142,13 +197,13 @@ export async function fetchStoreMenu(storeId) {
       const { db, fsMod } = await getFirebase();
       const snap = await fsMod.getDoc(fsMod.doc(db, 'stores', storeId, 'settings', 'storeMenu'));
       if (snap.exists()) {
-        return normalizeStoreMenuDoc(snap.data());
+        return normalizeStoreMenuDoc(storeId, snap.data());
       }
     } catch {
       // 降級預設菜單
     }
   }
-  return getDefaultStoreMenu();
+  return getDefaultStoreMenu(storeId);
 }
 
 export async function subscribeStoreMenu(storeId, onMenuChange) {
@@ -160,17 +215,17 @@ export async function subscribeStoreMenu(storeId, onMenuChange) {
         fsMod.doc(db, 'stores', storeId, 'settings', 'storeMenu'),
         (snap) => {
           if (snap.exists()) {
-            onMenuChange(normalizeStoreMenuDoc(snap.data()));
+            onMenuChange(normalizeStoreMenuDoc(storeId, snap.data()));
           } else {
-            onMenuChange(getDefaultStoreMenu());
+            onMenuChange(getDefaultStoreMenu(storeId));
           }
         },
         () => {
-          onMenuChange(getDefaultStoreMenu());
+          onMenuChange(getDefaultStoreMenu(storeId));
         }
       );
     } catch {
-      onMenuChange(getDefaultStoreMenu());
+      onMenuChange(getDefaultStoreMenu(storeId));
       return () => {};
     }
   }
@@ -184,28 +239,57 @@ export async function subscribeStoreMenu(storeId, onMenuChange) {
     return () => clearInterval(timer);
   }
 
-  onMenuChange(getDefaultStoreMenu());
+  onMenuChange(getDefaultStoreMenu(storeId));
   return () => {};
 }
 
 export async function saveStoreMenu(storeId, menuPayload) {
   const mode = getBackendMode();
   const updatedAt = formatDateTime(new Date()).slice(0, 16);
+  const defaultRoasts = getDefaultRoastAvailability(storeId);
+  const roastAvailability = {
+    淺焙:
+      menuPayload.roastAvailability?.淺焙 !== undefined
+        ? Boolean(menuPayload.roastAvailability.淺焙)
+        : defaultRoasts.淺焙,
+    中焙:
+      menuPayload.roastAvailability?.中焙 !== undefined
+        ? Boolean(menuPayload.roastAvailability.中焙)
+        : defaultRoasts.中焙,
+    深焙:
+      menuPayload.roastAvailability?.深焙 !== undefined
+        ? Boolean(menuPayload.roastAvailability.深焙)
+        : defaultRoasts.深焙
+  };
+
   const cleanPayload = {
     storeId,
+    roastAvailability,
     items: (menuPayload.items || []).map((it, idx) => {
       const category = it.category || 'black';
-      const isDrink = category !== 'dessert';
+      const isDrink = category !== 'dessert' && category !== 'food';
+      const isCoffee = Boolean(it.isCoffee) || COFFEE_CATEGORIES.has(category);
       const base = {
         id: it.id || `item-${Date.now()}-${idx}`,
         category,
         name: String(it.name || '').trim(),
         price: Math.max(0, Number(it.price) || 0),
         isDrink,
+        isCoffee,
         tag: String(it.tag || '').trim(),
         description: String(it.description || '').trim(),
         soldOut: Boolean(it.soldOut)
       };
+      if (Array.isArray(it.sizes) && it.sizes.length) {
+        base.sizes = it.sizes.map((s) => ({
+          label: String(s.label || ''),
+          price: Math.max(0, Number(s.price) || 0)
+        }));
+      }
+      if (Array.isArray(it.choices) && it.choices.length) {
+        base.choices = it.choices.map((c) => String(c));
+        base.choicesLabel = String(it.choicesLabel || '口味選擇');
+      }
       if (isDrink) {
         const temps = Array.isArray(it.temps) && it.temps.length ? it.temps : ['hot', 'iced'];
         return {
@@ -214,17 +298,21 @@ export async function saveStoreMenu(storeId, menuPayload) {
           defaultTemp: temps.includes(it.defaultTemp) ? it.defaultTemp : temps[0],
           iceAdjustable: it.iceAdjustable !== false,
           fixedIceLabel: String(it.fixedIceLabel || ''),
-          sugarMode: it.sugarMode === 'fixed' ? 'fixed' : 'adjustable',
+          sugarMode: isCoffee ? 'none' : it.sugarMode === 'fixed' ? 'fixed' : it.sugarMode === 'none' ? 'none' : 'adjustable',
           defaultSugar: String(it.defaultSugar || '無糖'),
           fixedSugarLabel: String(it.fixedSugarLabel || '甜度固定'),
-          allowAddons: Array.isArray(it.allowAddons) ? it.allowAddons : []
+          allowAddons: Array.isArray(it.allowAddons) ? it.allowAddons : [],
+          roastSelectable: Boolean(it.roastSelectable)
         };
       }
-      return {
-        ...base,
-        canHeat: Boolean(it.canHeat),
-        defaultHeat: it.canHeat ? '微烤加熱' : ''
-      };
+      if (category === 'dessert') {
+        return {
+          ...base,
+          canHeat: Boolean(it.canHeat),
+          defaultHeat: it.canHeat ? '微烤加熱' : ''
+        };
+      }
+      return base;
     }),
     dessertNote: String(menuPayload.dessertNote || '').trim(),
     updatedAt
@@ -247,12 +335,12 @@ export async function saveStoreMenu(storeId, menuPayload) {
     }
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || '儲存菜單失敗');
-    return normalizeStoreMenuDoc(data);
+    return normalizeStoreMenuDoc(storeId, data);
   }
 
   const { db, fsMod } = await getFirebase();
   await fsMod.setDoc(fsMod.doc(db, 'stores', storeId, 'settings', 'storeMenu'), cleanPayload);
-  return normalizeStoreMenuDoc(cleanPayload);
+  return normalizeStoreMenuDoc(storeId, cleanPayload);
 }
 
 /* ==========================================================================
@@ -296,7 +384,7 @@ export async function placeCustomerOrder(storeId, payload) {
     const snap = await tx.get(counterRef);
     const nextSeq = snap.exists() ? Number(snap.data().seq || 0) + 1 : 1;
     const orderNo = `${prefix}-${String(nextSeq).padStart(3, '0')}`;
-    const totals = recalculateOrderTotals(payload.items, payload.diningMode, false);
+    const totals = recalculateOrderTotals(payload.items, payload.diningMode, false, storeId);
 
     const orderDoc = {
       storeId,
@@ -654,7 +742,7 @@ export async function updateStaffOrder(storeId, order, changes) {
     throw new Error('訂單至少須保留一項餐點（若要整筆移除請使用刪除訂單）');
   }
 
-  const nextTotals = recalculateOrderTotals(nextItems, nextDiningMode, nextIsMember);
+  const nextTotals = recalculateOrderTotals(nextItems, nextDiningMode, nextIsMember, storeId);
   const updatedAt = formatDateTime(new Date());
 
   if (mode === 'local') {

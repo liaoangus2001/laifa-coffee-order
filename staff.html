@@ -7,8 +7,8 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=LXGW+WenKai+TC:wght@400;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=4" />
-  <link rel="stylesheet" href="./staff.css?v=4" />
+  <link rel="stylesheet" href="./styles.css?v=5" />
+  <link rel="stylesheet" href="./staff.css?v=5" />
 </head>
 <body>
   <!-- 員工登入鎖定畫面 -->
@@ -179,6 +179,15 @@
       </div>
 
       <div class="modal-body board-body">
+        <!-- 咖啡豆焙度供應開關（來發咖啡鶯專屬：可即時關閉缺豆的淺／中／深焙） -->
+        <div class="board-block roast-panel is-hidden" id="roastControlPanel">
+          <div class="option-group-label">
+            <span>今日咖啡豆焙度供應開關（關閉即無法點選）</span>
+            <span class="option-group-hint">點按切換供應狀態</span>
+          </div>
+          <div class="roast-toggle-row" id="roastToggleRow"></div>
+        </div>
+
         <!-- 今日甜點白板公告與常用甜點快速加入（切換到甜點或全部時顯示） -->
         <div class="board-block" id="dessertQuickPanel">
           <label for="dessertNoteInput" class="option-group-label">
@@ -213,10 +222,11 @@
               <option value="latte">拿鐵・特調</option>
               <option value="pour-over">手沖單品</option>
               <option value="tea">茶飲・歐蕾</option>
+              <option value="food">輕食・飯類</option>
               <option value="dessert">每日手作甜點（白板）</option>
             </select>
             <input type="text" id="editItemName" class="text-control" placeholder="品項名稱（例：海鹽焦糖拿鐵）" maxlength="44" required />
-            <input type="number" id="editItemPrice" class="text-control price-input" placeholder="內用價" min="0" max="9999" required />
+            <input type="number" id="editItemPrice" class="text-control price-input" placeholder="售價" min="0" max="9999" required />
             <input type="text" id="editItemTag" class="text-control tag-input" placeholder="標籤（選填）" maxlength="10" />
           </div>
 
@@ -232,9 +242,14 @@
               <option value="iced">僅冰飲</option>
             </select>
             <select id="editItemSugar" class="select-control" aria-label="甜度設定">
-              <option value="adjustable">甜度可調</option>
+              <option value="none">不提供調糖</option>
               <option value="fixed">甜度固定</option>
+              <option value="adjustable">甜度可調（僅限非咖啡飲品）</option>
             </select>
+            <label class="heat-check is-hidden" id="editItemRoastWrap">
+              <input type="checkbox" id="editItemRoastSelectable" />
+              <span>可選焙度（淺／中／深）</span>
+            </label>
             <label class="heat-check">
               <input type="checkbox" id="editItemAddonOat" />
               <span>可換燕麥奶</span>
@@ -323,7 +338,7 @@
 
         <label class="heat-check edit-member-check">
           <input type="checkbox" id="editOrderIsMember" />
-          <span>認定為來發會員（全品項每件折 10 元）</span>
+          <span id="editOrderDiscountLabel">認定為來發會員（全品項每件折 10 元）</span>
         </label>
 
         <!-- 訂單品項清單 -->
