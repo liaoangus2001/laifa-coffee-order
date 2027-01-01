@@ -173,7 +173,28 @@ function getAvailableRoastLevels() {
   return ROAST_LEVELS.filter((r) => avail[r] !== false);
 }
 
-function getItemBasePrice(item, sizeLabel = '') {
+const POUR_OVER_COUNTER_VALUE = '__counter__';
+const POUR_OVER_COUNTER_LABEL = '下單後至櫃檯確認豆款';
+
+function isPourOverItem(item) {
+  return Boolean(item && (item.category === 'pour-over' || item.isPourOver));
+}
+
+function getAvailablePourOverBeans() {
+  return (state.storeMenu.pourOverBeans || []).filter((b) => !b.soldOut && b.name);
+}
+
+function findPourOverBean(beanId) {
+  return (state.storeMenu.pourOverBeans || []).find((b) => b.id === beanId) || null;
+}
+
+function getItemBasePrice(item, sizeLabel = '', beanId = '') {
+  if (beanId && beanId !== POUR_OVER_COUNTER_VALUE) {
+    const bean = findPourOverBean(beanId);
+    if (bean && Number(bean.price) > 0) {
+      return Number(bean.price);
+    }
+  }
   if (Array.isArray(item.sizes) && item.sizes.length) {
     const matched = item.sizes.find((s) => s.label === sizeLabel) || item.sizes[0];
     return Number(matched.price) || 0;
@@ -181,8 +202,8 @@ function getItemBasePrice(item, sizeLabel = '') {
   return Number(item.price) || 0;
 }
 
-function getUnitDisplayPrice(item, sizeLabel = '') {
-  const base = getItemBasePrice(item, sizeLabel);
+function getUnitDisplayPrice(item, sizeLabel = '', beanId = '') {
+  const base = getItemBasePrice(item, sizeLabel, beanId);
   const takeoutOff = getStoreTakeoutDiscount();
   if (state.diningMode === 'takeout' && item.isDrink && takeoutOff > 0) {
     return Math.max(0, base - takeoutOff);
@@ -195,6 +216,7 @@ function buildCartKey(itemId, options, note) {
   return [
     itemId,
     options.size || '',
+    options.beanId || '',
     options.roast || '',
     options.choice || '',
     options.temp || '',
@@ -215,6 +237,10 @@ function getDefaultOptions(item) {
     opts.choice = item.choices[0];
   }
   if (item.isDrink) {
+    if (isPourOverItem(item)) {
+      opts.beanId = POUR_OVER_COUNTER_VALUE;
+      opts.beanLabel = POUR_OVER_COUNTER_LABEL;
+    }
     if (state.store?.supportsRoastLevel && item.roastSelectable) {
       const roasts = getAvailableRoastLevels();
       opts.roast = roasts[0] || '';
@@ -247,8 +273,11 @@ function getDefaultOptions(item) {
 
 function formatOptionsSummary(item, options) {
   const parts = [];
+  if (options.beanLabel) parts.push(options.beanLabel);
   if (options.size) parts.push(options.size);
-  if (options.roast) parts.push(options.roast);
+  if (options.roast && (!options.beanId || options.beanId === POUR_OVER_COUNTER_VALUE)) {
+    parts.push(options.roast);
+  }
   if (options.choice) parts.push(options.choice);
   if (item.isDrink) {
     if (options.temp) parts.push(TEMP_LABELS[options.temp] || options.temp);
@@ -280,7 +309,9 @@ function calculateTotals() {
   for (const entry of state.cart) {
     const item = getMenuItem(entry.itemId);
     if (!item) continue;
-    const unitBase = getItemBasePrice(item, entry.options.size) + getAddonsTotal(entry.options.addons);
+    const unitBase =
+      getItemBasePrice(item, entry.options.size, entry.options.beanId) +
+      getAddonsTotal(entry.options.addons);
     subtotal += unitBase * entry.qty;
     totalQty += entry.qty;
     if (item.isDrink) {
@@ -388,6 +419,7 @@ function renderMenu() {
   for (const group of groupsToShow) {
     const items = filtered.filter((item) => item.category === group.id);
     const isDessertGroup = group.id === 'dessert';
+    const isPourOverGroup = group.id === 'pour-over';
 
     // 非甜點分類無品項時跳過；甜點分類於非搜尋狀態一律顯示白板區塊
     if (items.length === 0 && (!isDessertGroup || isSearching)) continue;
@@ -399,7 +431,9 @@ function renderMenu() {
       ? state.storeMenu.updatedAt
         ? `依今日櫃檯小白板供應・更新於 ${state.storeMenu.updatedAt}`
         : '依當日櫃檯現場小白板供應為準'
-      : group.subtitle;
+      : isPourOverGroup
+        ? '請先至櫃檯詢問今日豆單，或下單後至櫃檯確認風味'
+        : group.subtitle;
 
     const heading = document.createElement('div');
     heading.className = 'group-heading';
@@ -408,6 +442,43 @@ function renderMenu() {
       <span class="group-subtitle">${escapeHtml(subtitleText)}</span>
     `;
     section.appendChild(heading);
+
+    if (isPourOverGroup && !isSearching) {
+      const poBanner = document.createElement('div');
+      poBanner.className = 'whiteboard-banner';
+      poBanner.textContent = state.storeMenu.pourOverNote
+        ? `手沖提醒：請先至櫃檯詢問今日豆款，或下單後至櫃檯確認｜${state.storeMenu.pourOverNote}`
+        : '手沖提醒：手沖豆單依現場烘焙供應，請先至櫃檯詢問今日有什麼豆款，或直接下單後至櫃檯確認風味。';
+      section.appendChild(poBanner);
+
+      const beans = state.storeMenu.pourOverBeans || [];
+      if (beans.length > 0) {
+        const boardBox = document.createElement('div');
+        boardBox.className = 'pourover-board-box';
+        boardBox.innerHTML = `
+          <div class="pourover-board-title">
+            <span>今日手沖名單（共 ${beans.filter((b) => !b.soldOut).length} 款供應中）</span>
+            <span class="group-subtitle">點選下方手沖品項即可挑選或至櫃檯確認</span>
+          </div>
+          <ul class="pourover-bean-list">
+            ${beans
+              .map(
+                (b) => `
+                <li class="pourover-bean-item${b.soldOut ? ' is-sold-out' : ''}">
+                  <div class="pourover-bean-head">
+                    <span>${escapeHtml(b.name)}${b.roast ? `（${escapeHtml(b.roast)}）` : ''}</span>
+                    <span class="price-num">${b.soldOut ? '已售完' : b.price > 0 ? formatPrice(b.price) : '依現場價'}</span>
+                  </div>
+                  ${b.note ? `<span class="pourover-bean-note">${escapeHtml(b.note)}</span>` : ''}
+                </li>
+              `
+              )
+              .join('')}
+          </ul>
+        `;
+        section.appendChild(boardBox);
+      }
+    }
 
     if (isDessertGroup && state.storeMenu.dessertNote) {
       const banner = document.createElement('div');
@@ -543,7 +614,9 @@ function renderCart() {
       const item = getMenuItem(entry.itemId);
       if (!item) continue;
 
-      const unitBase = getItemBasePrice(item, entry.options.size) + getAddonsTotal(entry.options.addons);
+      const unitBase =
+        getItemBasePrice(item, entry.options.size, entry.options.beanId) +
+        getAddonsTotal(entry.options.addons);
       const lineBaseTotal = unitBase * entry.qty;
       const specText = formatOptionsSummary(item, entry.options);
 
@@ -707,6 +780,32 @@ function renderCustomizeOptions(item, opts) {
   }
 
   if (item.isDrink) {
+    // 0.7 手沖單品豆款選擇（永遠提供「下單後至櫃檯確認豆款」，並同步顯示今日手沖名單）
+    if (isPourOverItem(item)) {
+      const beans = getAvailablePourOverBeans();
+      const beanChoices = [
+        { value: POUR_OVER_COUNTER_VALUE, label: POUR_OVER_COUNTER_LABEL },
+        ...beans.map((b) => {
+          const priceNote = b.price > 0 ? `・${formatPrice(getUnitDisplayPrice(item, '', b.id))}` : '';
+          const roastNote = b.roast ? `（${b.roast}）` : '';
+          return { value: b.id, label: `${b.name}${roastNote}${priceNote}` };
+        })
+      ];
+      const selectedBean =
+        opts.beanId && beanChoices.some((c) => c.value === opts.beanId)
+          ? opts.beanId
+          : POUR_OVER_COUNTER_VALUE;
+      body.appendChild(
+        createRadioGroup(
+          'beanId',
+          '今日手沖豆款',
+          beans.length ? '可先選豆或至櫃檯確認' : '請先詢問櫃檯或下單後至櫃檯確認',
+          beanChoices,
+          selectedBean
+        )
+      );
+    }
+
     // 0.8 咖啡豆烘焙度選擇（來發咖啡鶯專屬，依員工端開關動態顯示可用焙度）
     if (state.store?.supportsRoastLevel && item.roastSelectable) {
       const availRoasts = getAvailableRoastLevels();
@@ -874,6 +973,17 @@ function readModalOptions() {
     Array.isArray(item.choices) && item.choices.length ? (formData.get('choice') || item.choices[0]) : '';
 
   if (item.isDrink) {
+    let beanId = '';
+    let beanLabel = '';
+    if (isPourOverItem(item)) {
+      beanId = formData.get('beanId') || POUR_OVER_COUNTER_VALUE;
+      if (beanId === POUR_OVER_COUNTER_VALUE) {
+        beanLabel = POUR_OVER_COUNTER_LABEL;
+      } else {
+        const b = findPourOverBean(beanId);
+        beanLabel = b ? `${b.name}${b.roast ? `（${b.roast}）` : ''}` : POUR_OVER_COUNTER_LABEL;
+      }
+    }
     const roast =
       state.store?.supportsRoastLevel && item.roastSelectable ? (formData.get('roast') || '') : '';
     const temp = formData.get('temp') || item.defaultTemp || item.temps?.[0] || 'iced';
@@ -883,7 +993,7 @@ function readModalOptions() {
         ? (formData.get('sugar') || item.defaultSugar || item.fixedSugarLabel || '')
         : '';
     const addons = formData.getAll('addons');
-    return { size, roast, choice, temp, ice, sugar, addons };
+    return { size, beanId, beanLabel, roast, choice, temp, ice, sugar, addons };
   }
   return {
     size,
@@ -895,7 +1005,8 @@ function readModalOptions() {
 function updateModalPriceButton() {
   if (!state.modalItem) return;
   const opts = readModalOptions();
-  const unitPrice = getUnitDisplayPrice(state.modalItem, opts.size) + getAddonsTotal(opts.addons);
+  const unitPrice =
+    getUnitDisplayPrice(state.modalItem, opts.size, opts.beanId) + getAddonsTotal(opts.addons);
   const sum = unitPrice * state.modalQty;
   const actionLabel = state.editingCartKey ? '更新點餐項目' : '加入點餐單';
   els.modalConfirmBtn.textContent = `${actionLabel}・${formatPrice(sum)}`;
@@ -937,7 +1048,9 @@ async function submitOrder() {
     totals,
     items: state.cart.map((entry) => {
       const item = getMenuItem(entry.itemId);
-      const unitPrice = getItemBasePrice(item, entry.options.size) + getAddonsTotal(entry.options.addons);
+      const unitPrice =
+        getItemBasePrice(item, entry.options.size, entry.options.beanId) +
+        getAddonsTotal(entry.options.addons);
       return {
         itemId: entry.itemId,
         name: item.name,

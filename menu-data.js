@@ -260,44 +260,15 @@ export const MENU_ITEMS = [
 
   /* ===== 手沖單品 ===== */
   {
-    id: 'drip-yirgacheffe',
+    id: 'hand-drip',
     category: 'pour-over',
-    name: '衣索比亞 耶加雪菲',
+    name: '手沖單品（櫃檯確認豆款）',
     price: 120,
     isDrink: true,
     isCoffee: true,
-    tag: '淺焙',
-    description: '水洗處理｜白花茉莉、柑橘果酸、尾韻如檸檬紅茶般清甜。',
-    temps: ['hot', 'iced'],
-    defaultTemp: 'hot',
-    iceAdjustable: true,
-    sugarMode: 'none',
-    allowAddons: []
-  },
-  {
-    id: 'drip-costa-rica',
-    category: 'pour-over',
-    name: '哥斯大黎加 音樂家系列',
-    price: 130,
-    isDrink: true,
-    isCoffee: true,
-    tag: '淺中焙',
-    description: '葡萄乾蜜處理｜熟成莓果、蜂蜜甜香、口感圓潤飽滿。',
-    temps: ['hot', 'iced'],
-    defaultTemp: 'hot',
-    iceAdjustable: true,
-    sugarMode: 'none',
-    allowAddons: []
-  },
-  {
-    id: 'drip-guatemala',
-    category: 'pour-over',
-    name: '瓜地馬拉 薇薇特南果',
-    price: 110,
-    isDrink: true,
-    isCoffee: true,
-    tag: '中深焙',
-    description: '水洗處理｜烘烤杏仁、黑巧克力與焦糖甜感，厚實沉穩。',
+    isPourOver: true,
+    tag: '櫃檯確認',
+    description: '手沖豆單依當日烘焙供應，請先至櫃檯詢問今日豆款，或下單後至櫃檯確認風味。',
     temps: ['hot', 'iced'],
     defaultTemp: 'hot',
     iceAdjustable: true,
@@ -387,9 +358,10 @@ export const YING_MENU_ITEMS = [
     price: 200,
     isDrink: true,
     isCoffee: true,
+    isPourOver: true,
     roastSelectable: true,
-    tag: '每日精選',
-    description: '每日精選一款單品豆手沖萃取（Hand Drip）。',
+    tag: '櫃檯確認',
+    description: '每日精選單品豆手沖（Hand Drip），可先至櫃檯詢問今日豆單，或下單後至櫃檯確認。',
     temps: ['hot', 'iced'],
     defaultTemp: 'hot',
     iceAdjustable: true,
@@ -703,6 +675,17 @@ export const YING_MENU_ITEMS = [
     tag: '微辣',
     description: '小朋友敢吃的微辣港式咖哩豬肉飯（Curry Pork Rice）。'
   }
+];
+
+/**
+ * 常用手沖豆單快速範本（員工可於「今日手沖名單」一鍵加入或自由填寫）
+ */
+export const POUR_OVER_BEAN_PRESETS = [
+  { id: 'bean-yirgacheffe', name: '衣索比亞 耶加雪菲', roast: '淺焙', price: 0, note: '水洗｜茉莉花香、柑橘、檸檬紅茶尾韻', soldOut: false },
+  { id: 'bean-costa-rica', name: '哥斯大黎加 音樂家系列', roast: '淺中焙', price: 0, note: '葡萄乾蜜處理｜莓果、蜂蜜甜感', soldOut: false },
+  { id: 'bean-guatemala', name: '瓜地馬拉 薇薇特南果', roast: '中深焙', price: 0, note: '水洗｜烤杏仁、黑巧克力、圓潤厚實', soldOut: false },
+  { id: 'bean-kenya', name: '肯亞 AA', roast: '淺焙', price: 0, note: '黑醋栗、烏梅酸甜、飽滿多汁', soldOut: false },
+  { id: 'bean-mandheling', name: '印尼 黃金曼特寧', roast: '深焙', price: 0, note: '草本香料、焦糖奶油、醇厚回甘', soldOut: false }
 ];
 
 /**

@@ -7,8 +7,8 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=LXGW+WenKai+TC:wght@400;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=5" />
-  <link rel="stylesheet" href="./staff.css?v=5" />
+  <link rel="stylesheet" href="./styles.css?v=6" />
+  <link rel="stylesheet" href="./staff.css?v=6" />
 </head>
 <body>
   <!-- 員工登入鎖定畫面 -->
@@ -186,6 +186,44 @@
             <span class="option-group-hint">點按切換供應狀態</span>
           </div>
           <div class="roast-toggle-row" id="roastToggleRow"></div>
+        </div>
+
+        <!-- 今日手沖名單管理（切換到「手沖單品」或「全部」時顯示） -->
+        <div class="board-block custom-dessert-form" id="pourOverPanel">
+          <div class="option-group-label">
+            <span>今日手沖名單（<span id="pourOverCount">0</span> 款）</span>
+            <button type="button" class="text-link-btn" id="clearPourOverBeansBtn">清空手沖名單</button>
+          </div>
+          <input
+            type="text"
+            id="pourOverNoteInput"
+            class="text-control full-width"
+            placeholder="今日手沖公告（選填，例：今日推薦衣索比亞水洗，歡迎至櫃檯聞香）"
+            maxlength="120"
+          />
+
+          <div class="option-group-label" style="margin-top:4px;">
+            <span>常用手沖豆快速加入</span>
+          </div>
+          <div class="preset-chips" id="pourOverPresetChips"></div>
+
+          <div class="custom-dessert-row" style="margin-top:4px;">
+            <input type="text" id="newBeanName" class="text-control" placeholder="手沖豆名稱（例：巴拿馬 藝伎 水洗）" maxlength="44" />
+            <select id="newBeanRoast" class="select-control tag-input" aria-label="豆款焙度">
+              <option value="淺焙">淺焙</option>
+              <option value="淺中焙">淺中焙</option>
+              <option value="中焙">中焙</option>
+              <option value="中深焙">中深焙</option>
+              <option value="深焙">深焙</option>
+            </select>
+            <input type="number" id="newBeanPrice" class="text-control price-input" placeholder="價格(選填)" min="0" max="9999" />
+          </div>
+          <div class="custom-dessert-row">
+            <input type="text" id="newBeanNote" class="text-control full-width" placeholder="風味說明（選填，例：白花、柑橘、蜂蜜尾韻）" maxlength="100" />
+            <button type="button" class="secondary-btn" id="addPourOverBeanBtn">＋加入手沖名單</button>
+          </div>
+
+          <div class="board-items-list" id="pourOverBeansList"></div>
         </div>
 
         <!-- 今日甜點白板公告與常用甜點快速加入（切換到甜點或全部時顯示） -->

@@ -7,6 +7,7 @@ import {
   CATEGORIES,
   COFFEE_CATEGORIES,
   ROAST_LEVELS,
+  POUR_OVER_BEAN_PRESETS,
   getDessertPresetsForStore,
   getDefaultRoastAvailability
 } from './menu-data.js';
@@ -57,6 +58,7 @@ const state = {
   // 菜單管理暫存狀態
   draftMenuItems: [],
   draftRoastAvailability: getDefaultRoastAvailability(resolveInitialStore().id),
+  draftPourOverBeans: [],
   menuMgrCategory: 'all',
   editingMenuIndex: null,
   // 修改／刪除訂單暫存狀態
@@ -113,6 +115,17 @@ const els = {
   menuMgrTabs: document.getElementById('menuMgrTabs'),
   roastControlPanel: document.getElementById('roastControlPanel'),
   roastToggleRow: document.getElementById('roastToggleRow'),
+  pourOverPanel: document.getElementById('pourOverPanel'),
+  pourOverCount: document.getElementById('pourOverCount'),
+  clearPourOverBeansBtn: document.getElementById('clearPourOverBeansBtn'),
+  pourOverNoteInput: document.getElementById('pourOverNoteInput'),
+  pourOverPresetChips: document.getElementById('pourOverPresetChips'),
+  newBeanName: document.getElementById('newBeanName'),
+  newBeanRoast: document.getElementById('newBeanRoast'),
+  newBeanPrice: document.getElementById('newBeanPrice'),
+  newBeanNote: document.getElementById('newBeanNote'),
+  addPourOverBeanBtn: document.getElementById('addPourOverBeanBtn'),
+  pourOverBeansList: document.getElementById('pourOverBeansList'),
   dessertQuickPanel: document.getElementById('dessertQuickPanel'),
   dessertNoteInput: document.getElementById('dessertNoteInput'),
   menuUpdatedHint: document.getElementById('menuUpdatedHint'),
@@ -578,8 +591,10 @@ function openMenuManagerDialog() {
     ...getDefaultRoastAvailability(state.store.id),
     ...(state.storeMenu.roastAvailability || {})
   };
+  state.draftPourOverBeans = (state.storeMenu.pourOverBeans || []).map((b) => ({ ...b }));
   state.menuMgrCategory = 'all';
   resetMenuItemForm();
+  els.pourOverNoteInput.value = state.storeMenu.pourOverNote || '';
   els.dessertNoteInput.value = state.storeMenu.dessertNote || '';
   els.menuUpdatedHint.textContent = state.storeMenu.updatedAt
     ? `上次發布：${state.storeMenu.updatedAt}`
@@ -589,6 +604,71 @@ function openMenuManagerDialog() {
   renderMenuMgrTabs();
   renderMenuDraftUI();
   els.menuManagerDialog.showModal();
+}
+
+function renderPourOverPanel() {
+  const showPourOver = state.menuMgrCategory === 'all' || state.menuMgrCategory === 'pour-over';
+  els.pourOverPanel.classList.toggle('is-hidden', !showPourOver);
+  if (!showPourOver) return;
+
+  // 常用豆款快速按鈕
+  els.pourOverPresetChips.innerHTML = '';
+  for (const preset of POUR_OVER_BEAN_PRESETS) {
+    const exists = state.draftPourOverBeans.some((b) => b.id === preset.id || b.name === preset.name);
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `preset-chip${exists ? ' is-added' : ''}`;
+    btn.disabled = exists;
+    btn.textContent = exists
+      ? `${preset.name}（已加入）`
+      : `＋ ${preset.name}（${preset.roast}）`;
+    btn.addEventListener('click', () => {
+      state.draftPourOverBeans.push({ ...preset, soldOut: false });
+      renderPourOverPanel();
+    });
+    els.pourOverPresetChips.appendChild(btn);
+  }
+
+  els.pourOverCount.textContent = String(state.draftPourOverBeans.length);
+  els.pourOverBeansList.innerHTML = '';
+
+  if (state.draftPourOverBeans.length === 0) {
+    els.pourOverBeansList.innerHTML =
+      '<div class="whiteboard-empty"><p>尚未填寫今日手沖名單（顧客將顯示「請至櫃檯詢問或下單後至櫃檯確認」）</p></div>';
+    return;
+  }
+
+  state.draftPourOverBeans.forEach((bean, idx) => {
+    const row = document.createElement('div');
+    row.className = `board-item-row${bean.soldOut ? ' is-sold-out' : ''}`;
+    row.innerHTML = `
+      <div class="board-item-info">
+        <div class="board-item-name">${escapeHtml(bean.name)}${bean.roast ? `（${escapeHtml(bean.roast)}）` : ''}</div>
+        <div class="board-item-desc">${escapeHtml(bean.note || '無額外風味說明')}${bean.price > 0 ? `・指定價 $${bean.price}` : '・沿用手沖預設價'}</div>
+      </div>
+      <div class="board-item-controls">
+        <input type="number" class="board-price-edit" value="${Number(bean.price) || ''}" placeholder="預設價" min="0" max="9999" aria-label="指定售價（留白為預設價）" />
+        <button type="button" class="soldout-toggle-btn${bean.soldOut ? ' is-sold-out' : ''}" data-bean-soldout>
+          ${bean.soldOut ? '已售完' : '供應中'}
+        </button>
+        <button type="button" class="cart-mini-btn cart-mini-btn--danger" data-bean-del>移除</button>
+      </div>
+    `;
+
+    row.querySelector('.board-price-edit').addEventListener('change', (e) => {
+      state.draftPourOverBeans[idx].price = Math.max(0, Number(e.target.value) || 0);
+    });
+    row.querySelector('[data-bean-soldout]').addEventListener('click', () => {
+      state.draftPourOverBeans[idx].soldOut = !state.draftPourOverBeans[idx].soldOut;
+      renderPourOverPanel();
+    });
+    row.querySelector('[data-bean-del]').addEventListener('click', () => {
+      state.draftPourOverBeans.splice(idx, 1);
+      renderPourOverPanel();
+    });
+
+    els.pourOverBeansList.appendChild(row);
+  });
 }
 
 function renderRoastControlPanel() {
@@ -692,6 +772,8 @@ function loadItemIntoForm(index) {
 }
 
 function renderMenuDraftUI() {
+  renderPourOverPanel();
+
   // 甜點快捷區塊只在「全部」或「甜點」頁籤顯示
   const showDessertPanel = state.menuMgrCategory === 'all' || state.menuMgrCategory === 'dessert';
   els.dessertQuickPanel.classList.toggle('is-hidden', !showDessertPanel);
@@ -786,6 +868,8 @@ async function publishStoreMenu() {
     const saved = await saveStoreMenu(state.store.id, {
       items: state.draftMenuItems,
       roastAvailability: state.draftRoastAvailability,
+      pourOverBeans: state.draftPourOverBeans,
+      pourOverNote: els.pourOverNoteInput.value.trim(),
       dessertNote: els.dessertNoteInput.value.trim()
     });
     state.storeMenu = saved;
@@ -1118,10 +1202,37 @@ function initEvents() {
     showLoginScreen();
   });
 
-  // ===== 全菜單與甜點白板管理 =====
+  // ===== 全菜單、手沖名單與甜點白板管理 =====
   els.openMenuManagerBtn.addEventListener('click', openMenuManagerDialog);
   els.editItemCategory.addEventListener('change', syncMenuItemFormSpecVisibility);
   els.cancelItemEditBtn.addEventListener('click', resetMenuItemForm);
+
+  els.clearPourOverBeansBtn.addEventListener('click', () => {
+    state.draftPourOverBeans = [];
+    renderPourOverPanel();
+  });
+
+  els.addPourOverBeanBtn.addEventListener('click', () => {
+    const name = els.newBeanName.value.trim();
+    if (!name) {
+      showToast('請輸入手沖豆名稱');
+      els.newBeanName.focus();
+      return;
+    }
+    state.draftPourOverBeans.push({
+      id: `bean-${Date.now()}`,
+      name,
+      roast: els.newBeanRoast.value || '淺焙',
+      price: Math.max(0, Number(els.newBeanPrice.value) || 0),
+      note: els.newBeanNote.value.trim(),
+      soldOut: false
+    });
+    els.newBeanName.value = '';
+    els.newBeanPrice.value = '';
+    els.newBeanNote.value = '';
+    renderPourOverPanel();
+    showToast(`已加入今日手沖名單「${name}」（按下方發布生效）`);
+  });
 
   els.loadAllDessertPresetsBtn.addEventListener('click', () => {
     const presets = getDessertPresetsForStore(state.store.id);

@@ -30,6 +30,8 @@ export function getDefaultStoreMenu(storeId = 'wall') {
   return {
     items: getDefaultMenuItemsForStore(storeId),
     roastAvailability: getDefaultRoastAvailability(storeId),
+    pourOverBeans: [],
+    pourOverNote: '',
     dessertNote: '',
     updatedAt: ''
   };
@@ -140,6 +142,17 @@ function normalizeStoreMenuDoc(storeId, raw) {
       return normalized;
     }),
     roastAvailability,
+    pourOverBeans: Array.isArray(raw.pourOverBeans)
+      ? raw.pourOverBeans.map((b, idx) => ({
+          id: b.id || `bean-${idx + 1}`,
+          name: String(b.name || '').trim(),
+          roast: String(b.roast || '').trim(),
+          price: Math.max(0, Number(b.price) || 0),
+          note: String(b.note || '').trim(),
+          soldOut: Boolean(b.soldOut)
+        }))
+      : [],
+    pourOverNote: raw.pourOverNote || '',
     dessertNote: raw.dessertNote || '',
     updatedAt: raw.updatedAt || ''
   };
@@ -265,6 +278,17 @@ export async function saveStoreMenu(storeId, menuPayload) {
   const cleanPayload = {
     storeId,
     roastAvailability,
+    pourOverBeans: (menuPayload.pourOverBeans || [])
+      .map((b, idx) => ({
+        id: b.id || `bean-${Date.now()}-${idx}`,
+        name: String(b.name || '').trim(),
+        roast: String(b.roast || '').trim(),
+        price: Math.max(0, Number(b.price) || 0),
+        note: String(b.note || '').trim(),
+        soldOut: Boolean(b.soldOut)
+      }))
+      .filter((b) => b.name),
+    pourOverNote: String(menuPayload.pourOverNote || '').trim(),
     items: (menuPayload.items || []).map((it, idx) => {
       const category = it.category || 'black';
       const isDrink = category !== 'dessert' && category !== 'food';

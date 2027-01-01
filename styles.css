@@ -645,7 +645,7 @@ button:disabled {
   color: var(--ink-secondary);
 }
 
-/* 今日甜點白板公告與售完狀態 */
+/* 今日甜點白板與手沖豆單公告 */
 .whiteboard-banner {
   margin: 0 0 12px;
   padding: 10px 14px;
@@ -655,6 +655,67 @@ button:disabled {
   border-radius: var(--radius-sm);
   font-size: 0.92rem;
   color: var(--ink-primary);
+}
+
+.pourover-board-box {
+  margin: 0 0 14px;
+  padding: 12px 14px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-base);
+  border-radius: var(--radius-sm);
+}
+
+.pourover-board-title {
+  margin: 0 0 8px;
+  font-size: 0.96rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pourover-bean-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 16px;
+}
+
+.pourover-bean-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 0;
+  border-bottom: 1px dashed var(--border-light);
+  font-size: 0.9rem;
+}
+
+.pourover-bean-item.is-sold-out {
+  opacity: 0.55;
+  text-decoration: line-through;
+}
+
+.pourover-bean-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-weight: 700;
+}
+
+.pourover-bean-note {
+  font-size: 0.82rem;
+  color: var(--ink-secondary);
+}
+
+@media (max-width: 680px) {
+  .pourover-bean-list {
+    grid-template-columns: 1fr;
+  }
 }
 
 .whiteboard-empty {

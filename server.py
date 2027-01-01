@@ -146,7 +146,15 @@ def get_store_menu(store_id: str = "wall") -> dict:
         ).fetchone()
         conn.close()
     if not row:
-        return {"storeId": store_id, "items": [dict(d) for d in DEFAULT_DRINKS], "dessertNote": "", "updatedAt": ""}
+        return {
+            "storeId": store_id,
+            "items": [dict(d) for d in DEFAULT_DRINKS],
+            "roastAvailability": {"淺焙": True, "中焙": True, "深焙": store_id != "ying"},
+            "pourOverBeans": [],
+            "pourOverNote": "",
+            "dessertNote": "",
+            "updatedAt": "",
+        }
     data = json.loads(row["value_json"])
     data["storeId"] = store_id
     data["updatedAt"] = row["updated_at"]
@@ -211,9 +219,35 @@ def save_store_menu(store_id: str, payload: dict) -> dict:
         clean_items.append(item_obj)
 
     roast_avail = payload.get("roastAvailability") or {"淺焙": True, "中焙": True, "深焙": store_id != "ying"}
+    raw_beans = payload.get("pourOverBeans") or []
+    clean_beans = []
+    if isinstance(raw_beans, list):
+        for idx, b in enumerate(raw_beans[:30]):
+            bname = str(b.get("name") or "").strip()[:50]
+            if not bname:
+                continue
+            clean_beans.append(
+                {
+                    "id": str(b.get("id") or f"bean-{idx + 1}").strip()[:40],
+                    "name": bname,
+                    "roast": str(b.get("roast") or "").strip()[:12],
+                    "price": max(0, min(9999, int(b.get("price") or 0))),
+                    "note": str(b.get("note") or "").strip()[:120],
+                    "soldOut": bool(b.get("soldOut")),
+                }
+            )
+    pour_over_note = str(payload.get("pourOverNote") or "").strip()[:140]
     dessert_note = str(payload.get("dessertNote") or "").strip()[:140]
     now_str = datetime.now().strftime("%Y/%m/%d %H:%M")
-    menu_data = {"storeId": store_id, "items": clean_items, "roastAvailability": roast_avail, "dessertNote": dessert_note, "updatedAt": now_str}
+    menu_data = {
+        "storeId": store_id,
+        "items": clean_items,
+        "roastAvailability": roast_avail,
+        "pourOverBeans": clean_beans,
+        "pourOverNote": pour_over_note,
+        "dessertNote": dessert_note,
+        "updatedAt": now_str,
+    }
     key = f"store_menu:{store_id}"
     with db_lock:
         conn = get_db()
@@ -223,7 +257,20 @@ def save_store_menu(store_id: str, payload: dict) -> dict:
             VALUES (?, ?, ?)
             ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at
             """,
-            (key, json.dumps({"items": clean_items, "roastAvailability": roast_avail, "dessertNote": dessert_note}, ensure_ascii=False), now_str),
+            (
+                key,
+                json.dumps(
+                    {
+                        "items": clean_items,
+                        "roastAvailability": roast_avail,
+                        "pourOverBeans": clean_beans,
+                        "pourOverNote": pour_over_note,
+                        "dessertNote": dessert_note,
+                    },
+                    ensure_ascii=False,
+                ),
+                now_str,
+            ),
         )
         conn.commit()
         conn.close()
