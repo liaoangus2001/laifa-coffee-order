@@ -7,18 +7,32 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=LXGW+WenKai+TC:wght@400;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=3" />
+  <link rel="stylesheet" href="./styles.css?v=4" />
 </head>
 <body>
-  <div class="app-shell">
+  <!-- 未帶 ?store= 參數時顯示的五店選擇畫面 -->
+  <section class="store-picker-screen is-hidden" id="storePickerScreen" aria-label="選擇來發咖啡門市">
+    <div class="store-picker-card">
+      <div class="store-picker-brand">
+        <span class="brand-seal" aria-hidden="true">來發</span>
+        <div>
+          <h1 class="brand-title">來發咖啡｜線上點餐</h1>
+          <p class="brand-subtitle">請選擇您目前所在的門市，各分店菜單與接單各自獨立</p>
+        </div>
+      </div>
+      <div class="store-picker-grid" id="storePickerGrid"></div>
+    </div>
+  </section>
+
+  <div class="app-shell is-hidden" id="appShell">
     <!-- 頂部品牌與點餐設定列 -->
     <header class="site-header">
       <div class="header-inner">
         <div class="brand">
           <span class="brand-seal" aria-hidden="true">來發</span>
           <div class="brand-text">
-            <h1 class="brand-title">來發咖啡</h1>
-            <p class="brand-subtitle">LAIFA COFFEE・自家烘焙・手作甜點</p>
+            <h1 class="brand-title" id="brandTitle">來發咖啡</h1>
+            <p class="brand-subtitle" id="brandSubtitle">LAIFA COFFEE・自家烘焙・手作甜點</p>
           </div>
         </div>
 

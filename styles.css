@@ -104,6 +104,80 @@ button:disabled {
 }
 
 /* ==========================================================================
+   五店門市選擇畫面（未掃描單店專屬 QR 時顯示）
+   ========================================================================== */
+
+.store-picker-screen {
+  min-height: 100vh;
+  min-height: 100svh;
+  display: grid;
+  place-items: center;
+  padding: 24px 16px;
+  background: var(--bg-page);
+}
+
+.store-picker-card {
+  width: 100%;
+  max-width: 560px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  padding: 24px;
+  box-shadow: var(--shadow-soft);
+}
+
+.store-picker-brand {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding-bottom: 16px;
+  margin-bottom: 18px;
+  border-bottom: 1px solid var(--border-base);
+}
+
+.store-picker-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.store-choice-link {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px;
+  border: 1px solid var(--border-base);
+  border-radius: var(--radius-sm);
+  background: var(--bg-page);
+  color: var(--ink-primary);
+  text-decoration: none;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.store-choice-link:hover {
+  border-color: var(--ink-primary);
+  background: var(--bg-surface);
+}
+
+.store-choice-name {
+  font-size: 1.12rem;
+  font-weight: 700;
+}
+
+.store-choice-meta {
+  font-size: 0.85rem;
+  color: var(--ink-secondary);
+  margin-top: 2px;
+}
+
+.store-choice-arrow {
+  font-size: 1rem;
+  color: var(--ink-secondary);
+  white-space: nowrap;
+}
+
+/* ==========================================================================
    頂部頁首與用餐模式列
    ========================================================================== */
 

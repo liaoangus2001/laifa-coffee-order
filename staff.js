@@ -4,6 +4,7 @@
  */
 
 import { CATEGORIES, DESSERT_PRESETS, MEMBER_ITEM_DISCOUNT } from './menu-data.js';
+import { STORES, getStoreById, getStoreFromUrl } from './stores.js';
 import {
   getBackendMode,
   getDefaultStoreMenu,
@@ -21,6 +22,15 @@ import {
   saveStoreMenu
 } from './order-service.js';
 
+const LAST_STORE_KEY = 'laifa_staff_last_store_v1';
+
+function resolveInitialStore() {
+  const fromUrl = getStoreFromUrl();
+  if (fromUrl) return fromUrl;
+  const saved = getStoreById(localStorage.getItem(LAST_STORE_KEY));
+  return saved || STORES[0];
+}
+
 const STATUS_META = {
   pending: { label: '新訂單・待接單', badgeClass: 'status-badge--pending' },
   preparing: { label: '製作中', badgeClass: 'status-badge--preparing' },
@@ -31,6 +41,7 @@ const STATUS_META = {
 
 const state = {
   mode: getBackendMode(),
+  store: resolveInitialStore(),
   orders: [],
   filter: 'active',
   soundEnabled: true,
@@ -52,6 +63,7 @@ const state = {
 const els = {
   loginScreen: document.getElementById('loginScreen'),
   loginForm: document.getElementById('loginForm'),
+  loginStoreSelect: document.getElementById('loginStoreSelect'),
   cloudLoginFields: document.getElementById('cloudLoginFields'),
   localLoginFields: document.getElementById('localLoginFields'),
   emailInput: document.getElementById('emailInput'),
@@ -61,10 +73,14 @@ const els = {
   loginSubmitBtn: document.getElementById('loginSubmitBtn'),
   loginHint: document.getElementById('loginHint'),
   staffApp: document.getElementById('staffApp'),
+  staffBrandTitle: document.getElementById('staffBrandTitle'),
+  staffBrandSubtitle: document.getElementById('staffBrandSubtitle'),
+  staffStoreSelect: document.getElementById('staffStoreSelect'),
   connIndicator: document.getElementById('connIndicator'),
   connText: document.getElementById('connText'),
   openMenuManagerBtn: document.getElementById('openMenuManagerBtn'),
   menuActiveCount: document.getElementById('menuActiveCount'),
+  menuManagerTitle: document.getElementById('menuManagerTitle'),
   soundToggleBtn: document.getElementById('soundToggleBtn'),
   refreshBtn: document.getElementById('refreshBtn'),
   logoutBtn: document.getElementById('logoutBtn'),
@@ -242,29 +258,67 @@ function showLoginScreen(errorMsg = '') {
   }
 }
 
+function syncStoreSelectorsAndBranding() {
+  const s = state.store;
+  localStorage.setItem(LAST_STORE_KEY, s.id);
+  els.loginStoreSelect.value = s.id;
+  els.staffStoreSelect.value = s.id;
+  els.staffBrandTitle.textContent = `${s.name}｜員工接單`;
+  els.staffBrandSubtitle.textContent = `${s.englishName}・${s.area}`;
+  els.menuManagerTitle.textContent = `${s.name}｜全菜單與今日甜點白板管理`;
+
+  const url = new URL(window.location.href);
+  if (url.searchParams.get('store') !== s.id) {
+    url.searchParams.set('store', s.id);
+    window.history.replaceState({}, '', url.toString());
+  }
+}
+
+function populateStoreSelects() {
+  for (const selectEl of [els.loginStoreSelect, els.staffStoreSelect]) {
+    selectEl.innerHTML = '';
+    for (const s of STORES) {
+      const opt = document.createElement('option');
+      opt.value = s.id;
+      opt.textContent = `${s.name}（${s.englishName}）`;
+      selectEl.appendChild(opt);
+    }
+  }
+  syncStoreSelectorsAndBranding();
+}
+
 async function enterDashboard() {
   els.loginScreen.classList.add('is-hidden');
   els.staffApp.classList.remove('is-hidden');
+  syncStoreSelectorsAndBranding();
   setConnectionState(false, '連線中...');
 
   stopSubscription();
-  state.unsubscribeOrders = await subscribeStaffOrders({
+  const storeId = state.store.id;
+  state.orders = [];
+  state.storeMenu = getDefaultStoreMenu();
+  renderAll();
+
+  state.unsubscribeOrders = await subscribeStaffOrders(storeId, {
     onOrdersSnapshot: (list) => {
+      if (state.store.id !== storeId) return;
       state.orders = list;
       renderAll();
     },
     onNewOrder: (order) => {
+      if (state.store.id !== storeId) return;
       state.flashedIds.add(order.orderNo);
       setTimeout(() => state.flashedIds.delete(order.orderNo), 1600);
       renderAll();
       playNewOrderChime();
-      showToast(`收到新訂單 ${order.orderNo}（${order.diningLabel}）`);
+      showToast(`【${state.store.name}】收到新訂單 ${order.orderNo}（${order.diningLabel}）`);
     },
     onConnectionChange: (online, text) => setConnectionState(online, text),
     onUnauthorized: () => showLoginScreen('登入憑證已逾時或權限不足，請重新登入')
   });
 
-  state.unsubscribeMenu = await subscribeStoreMenu((menu) => {
+  state.unsubscribeMenu = await subscribeStoreMenu(storeId, (menu) => {
+    if (state.store.id !== storeId) return;
     state.storeMenu = menu || getDefaultStoreMenu();
     const availableCount = (state.storeMenu.items || []).filter((i) => !i.soldOut).length;
     els.menuActiveCount.textContent = String(availableCount);
@@ -273,7 +327,7 @@ async function enterDashboard() {
 
 async function handleStatusChange(order, newStatus) {
   try {
-    const updated = await updateStaffOrderStatus(order, newStatus);
+    const updated = await updateStaffOrderStatus(state.store.id, order, newStatus);
     const idx = state.orders.findIndex((o) => o.orderNo === order.orderNo);
     if (idx !== -1) {
       state.orders[idx] = updated;
@@ -292,7 +346,7 @@ async function handleStatusChange(order, newStatus) {
 async function handleMemberToggle(order) {
   const nextMember = !order.isMember;
   try {
-    const updated = await updateStaffOrderMember(order, nextMember);
+    const updated = await updateStaffOrderMember(state.store.id, order, nextMember);
     const idx = state.orders.findIndex((o) => o.orderNo === order.orderNo);
     if (idx !== -1) {
       state.orders[idx] = updated;
@@ -376,8 +430,8 @@ function renderAll() {
 
   document.title =
     counts.pending > 0
-      ? `(${counts.pending} 筆新單) 來發咖啡｜員工接單系統`
-      : '來發咖啡｜員工接單系統';
+      ? `(${counts.pending} 筆新單) ${state.store.name}｜員工接單`
+      : `${state.store.name}｜員工接單系統`;
 
   const list = getFilteredOrders();
   els.ordersGrid.innerHTML = '';
@@ -665,7 +719,7 @@ async function publishStoreMenu() {
   els.publishMenuBtn.disabled = true;
   els.publishMenuBtn.textContent = '發布中...';
   try {
-    const saved = await saveStoreMenu({
+    const saved = await saveStoreMenu(state.store.id, {
       items: state.draftMenuItems,
       dessertNote: els.dessertNoteInput.value.trim()
     });
@@ -673,7 +727,7 @@ async function publishStoreMenu() {
     const availableCount = (saved.items || []).filter((i) => !i.soldOut).length;
     els.menuActiveCount.textContent = String(availableCount);
     els.menuManagerDialog.close();
-    showToast(`已發布最新菜單（供應中 ${availableCount} 項）`);
+    showToast(`已發布「${state.store.name}」最新菜單（供應中 ${availableCount} 項）`);
   } catch (err) {
     if (err?.code === 401) {
       els.menuManagerDialog.close();
@@ -827,7 +881,7 @@ function printSingleTicket(order) {
   els.printTicketRoot.innerHTML = `
     <div style="max-width:320px;margin:0 auto;font-family:var(--font-kai);color:#1a1816;">
       <div style="text-align:center;border-bottom:1px dashed #1a1816;padding-bottom:10px;margin-bottom:10px;">
-        <div style="font-size:1.25rem;font-weight:700;letter-spacing:0.15em;">來發咖啡 出餐工作單</div>
+        <div style="font-size:1.25rem;font-weight:700;letter-spacing:0.15em;">${escapeHtml(state.store.name)} 出餐工作單</div>
         <div style="font-size:1.7rem;font-weight:700;margin:4px 0;">${escapeHtml(order.orderNo)}</div>
         <div>${escapeHtml(order.diningLabel)}｜${escapeHtml(order.createdAt)}</div>
       </div>
@@ -908,6 +962,25 @@ function bindDialogClose(dialog) {
    ========================================================================== */
 
 function initEvents() {
+  // 分店切換（登入頁與看板頁首）
+  els.loginStoreSelect.addEventListener('change', (e) => {
+    const next = getStoreById(e.target.value);
+    if (next) {
+      state.store = next;
+      syncStoreSelectorsAndBranding();
+    }
+  });
+
+  els.staffStoreSelect.addEventListener('change', async (e) => {
+    const next = getStoreById(e.target.value);
+    if (next && next.id !== state.store.id) {
+      state.store = next;
+      syncStoreSelectorsAndBranding();
+      await enterDashboard();
+      showToast(`已切換至「${next.name}」接單與菜單管理`);
+    }
+  });
+
   // 登入
   els.loginForm.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -959,9 +1032,9 @@ function initEvents() {
 
   els.refreshBtn.addEventListener('click', async () => {
     try {
-      state.orders = await fetchTodayOrdersForStaff();
+      state.orders = await fetchTodayOrdersForStaff(state.store.id);
       renderAll();
-      showToast('已同步最新訂單');
+      showToast(`已同步「${state.store.name}」最新訂單`);
     } catch {
       showToast('同步失敗，請檢查網路連線');
     }
@@ -1089,7 +1162,7 @@ function initEvents() {
     els.saveEditOrderBtn.disabled = true;
     els.saveEditOrderBtn.textContent = '儲存中...';
     try {
-      const updated = await updateStaffOrder(state.editingOrder, {
+      const updated = await updateStaffOrder(state.store.id, state.editingOrder, {
         diningMode: els.editOrderDiningMode.value,
         tableNo: els.editOrderTableNo.value.trim() || 'A1',
         customerName: els.editOrderCustomerName.value.trim(),
@@ -1123,7 +1196,7 @@ function initEvents() {
     els.confirmDeleteOrderBtn.disabled = true;
     els.confirmDeleteOrderBtn.textContent = '刪除中...';
     try {
-      await deleteStaffOrder(target);
+      await deleteStaffOrder(state.store.id, target);
       state.orders = state.orders.filter((o) => o.orderNo !== target.orderNo);
       renderAll();
       els.deleteOrderDialog.close();
@@ -1147,13 +1220,14 @@ function initEvents() {
 }
 
 async function init() {
+  populateStoreSelects();
   configureLoginFormUI();
   initEvents();
   updateClock();
   setInterval(updateClock, 1000);
 
   if (state.mode !== 'unconfigured') {
-    const authed = await checkStaffSession();
+    const authed = await checkStaffSession(state.store.id);
     if (authed) {
       await enterDashboard();
       return;

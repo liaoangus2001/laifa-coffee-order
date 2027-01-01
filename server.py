@@ -31,6 +31,18 @@ MEMBER_ITEM_DISCOUNT = 10
 
 VALID_STATUSES = {"pending", "preparing", "ready", "completed", "cancelled"}
 VALID_CATEGORIES = {"black", "latte", "pour-over", "tea", "dessert"}
+STORE_PREFIXES = {
+    "wall": ("來發咖啡城", "城"),
+    "good": ("來發咖啡佳", "佳"),
+    "ying": ("來發咖啡鶯", "鶯"),
+    "lab": ("來發咖啡所", "所"),
+    "shot": ("來發咖啡峽", "峽"),
+}
+
+
+def resolve_store_id(query: dict[str, list[str]]) -> str:
+    raw = (query.get("store") or ["wall"])[0].strip().lower()
+    return raw if raw in STORE_PREFIXES else "wall"
 
 DEFAULT_DRINKS = [
     {"id": "classic-black", "category": "black", "name": "一般黑咖啡（美式）", "price": 80, "isDrink": True, "tag": "", "description": "自家烘焙義式配方，醇厚順口，尾韻帶有烘焙堅果與可可香。", "temps": ["hot", "iced"], "defaultTemp": "iced", "iceAdjustable": True, "sugarMode": "adjustable", "defaultSugar": "無糖", "allowAddons": ["extra-shot"], "soldOut": False},
@@ -124,21 +136,24 @@ def broadcast_event(event_name: str, payload: dict) -> None:
             sse_clients.discard(q)
 
 
-def get_store_menu() -> dict:
+def get_store_menu(store_id: str = "wall") -> dict:
+    key = f"store_menu:{store_id}"
     with db_lock:
         conn = get_db()
         row = conn.execute(
-            "SELECT value_json, updated_at FROM settings WHERE key = 'store_menu'"
+            "SELECT value_json, updated_at FROM settings WHERE key = ?",
+            (key,),
         ).fetchone()
         conn.close()
     if not row:
-        return {"items": [dict(d) for d in DEFAULT_DRINKS], "dessertNote": "", "updatedAt": ""}
+        return {"storeId": store_id, "items": [dict(d) for d in DEFAULT_DRINKS], "dessertNote": "", "updatedAt": ""}
     data = json.loads(row["value_json"])
+    data["storeId"] = store_id
     data["updatedAt"] = row["updated_at"]
     return data
 
 
-def save_store_menu(payload: dict) -> dict:
+def save_store_menu(store_id: str, payload: dict) -> dict:
     raw_items = payload.get("items")
     if not isinstance(raw_items, list):
         raise ValueError("菜單列表格式錯誤")
@@ -191,16 +206,17 @@ def save_store_menu(payload: dict) -> dict:
 
     dessert_note = str(payload.get("dessertNote") or "").strip()[:140]
     now_str = datetime.now().strftime("%Y/%m/%d %H:%M")
-    menu_data = {"items": clean_items, "dessertNote": dessert_note, "updatedAt": now_str}
+    menu_data = {"storeId": store_id, "items": clean_items, "dessertNote": dessert_note, "updatedAt": now_str}
+    key = f"store_menu:{store_id}"
     with db_lock:
         conn = get_db()
         conn.execute(
             """
             INSERT INTO settings (key, value_json, updated_at)
-            VALUES ('store_menu', ?, ?)
+            VALUES (?, ?, ?)
             ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at
             """,
-            (json.dumps({"items": clean_items, "dessertNote": dessert_note}, ensure_ascii=False), now_str),
+            (key, json.dumps({"items": clean_items, "dessertNote": dessert_note}, ensure_ascii=False), now_str),
         )
         conn.commit()
         conn.close()
@@ -237,14 +253,15 @@ def row_to_order(row: sqlite3.Row, include_token: bool = False) -> dict:
     return order
 
 
-def next_order_no(conn: sqlite3.Connection, business_date: str) -> str:
+def next_order_no(conn: sqlite3.Connection, store_id: str, business_date: str) -> str:
+    _, prefix = STORE_PREFIXES.get(store_id, ("來發咖啡", "LF"))
     row = conn.execute(
-        "SELECT COUNT(*) AS cnt FROM orders WHERE business_date = ?",
-        (business_date,),
+        "SELECT COUNT(*) AS cnt FROM orders WHERE business_date = ? AND order_no LIKE ?",
+        (business_date, f"{prefix}-%"),
     ).fetchone()
     seq = (row["cnt"] if row else 0) + 1
     while True:
-        candidate = f"LF-{seq:03d}"
+        candidate = f"{prefix}-{seq:03d}"
         exists = conn.execute(
             "SELECT 1 FROM orders WHERE order_no = ?", (candidate,)
         ).fetchone()
@@ -253,7 +270,7 @@ def next_order_no(conn: sqlite3.Connection, business_date: str) -> str:
         seq += 1
 
 
-def create_order(payload: dict) -> dict:
+def create_order(store_id: str, payload: dict) -> dict:
     raw_items = payload.get("items")
     if not isinstance(raw_items, list) or len(raw_items) == 0:
         raise ValueError("點餐單至少需包含一個品項")
@@ -261,10 +278,9 @@ def create_order(payload: dict) -> dict:
     dining_mode = "takeout" if payload.get("diningMode") == "takeout" else "dine-in"
     table_no = str(payload.get("tableNo") or "A1").strip()[:20]
     customer_name = str(payload.get("customerName") or "").strip()[:20]
-    is_member = False  # 會員由員工認定
     order_note = str(payload.get("note") or "").strip()[:80]
 
-    store_menu = get_store_menu()
+    store_menu = get_store_menu(store_id)
     menu_map = {it["id"]: it for it in store_menu.get("items", [])}
 
     dining_label = (
@@ -325,7 +341,7 @@ def create_order(payload: dict) -> dict:
 
     with db_lock:
         conn = get_db()
-        order_no = next_order_no(conn, business_date)
+        order_no = next_order_no(conn, store_id, business_date)
         conn.execute(
             """
             INSERT INTO orders (
@@ -360,7 +376,9 @@ def create_order(payload: dict) -> dict:
         conn.close()
 
     staff_order = row_to_order(row, include_token=False)
+    staff_order["storeId"] = store_id
     customer_order = row_to_order(row, include_token=True)
+    customer_order["storeId"] = store_id
     broadcast_event("new_order", staff_order)
     return customer_order
 
@@ -434,7 +452,8 @@ class LaifaHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/menu":
-            self.send_json(HTTPStatus.OK, get_store_menu())
+            store_id = resolve_store_id(query)
+            self.send_json(HTTPStatus.OK, get_store_menu(store_id))
             return
 
         if path.startswith("/api/orders/") and path.endswith("/status"):
@@ -459,16 +478,21 @@ class LaifaHandler(BaseHTTPRequestHandler):
             if not self.is_staff_authorized(query):
                 self.send_json(HTTPStatus.UNAUTHORIZED, {"error": "請先輸入員工密碼登入"})
                 return
+            store_id = resolve_store_id(query)
+            _, prefix = STORE_PREFIXES.get(store_id, ("來發咖啡", "LF"))
             scope = (query.get("scope") or ["today"])[0]
             today = datetime.now().strftime("%Y-%m-%d")
             with db_lock:
                 conn = get_db()
                 if scope == "all":
-                    rows = conn.execute("SELECT * FROM orders ORDER BY id DESC LIMIT 200").fetchall()
+                    rows = conn.execute(
+                        "SELECT * FROM orders WHERE order_no LIKE ? ORDER BY id DESC LIMIT 200",
+                        (f"{prefix}-%",),
+                    ).fetchall()
                 else:
                     rows = conn.execute(
-                        "SELECT * FROM orders WHERE business_date = ? ORDER BY id DESC",
-                        (today,),
+                        "SELECT * FROM orders WHERE business_date = ? AND order_no LIKE ? ORDER BY id DESC",
+                        (today, f"{prefix}-%"),
                     ).fetchall()
                 conn.close()
             self.send_json(HTTPStatus.OK, {"orders": [row_to_order(r) for r in rows]})
@@ -488,9 +512,11 @@ class LaifaHandler(BaseHTTPRequestHandler):
         path = parsed.path
 
         if path == "/api/orders":
+            query = parse_qs(parsed.query)
+            store_id = resolve_store_id(query)
             try:
                 payload = self.read_json_body()
-                order = create_order(payload)
+                order = create_order(store_id, payload)
             except (ValueError, json.JSONDecodeError) as exc:
                 self.send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                 return
@@ -533,9 +559,10 @@ class LaifaHandler(BaseHTTPRequestHandler):
             if not self.is_staff_authorized(query):
                 self.send_json(HTTPStatus.UNAUTHORIZED, {"error": "請先輸入員工密碼登入"})
                 return
+            store_id = resolve_store_id(query)
             try:
                 payload = self.read_json_body()
-                saved = save_store_menu(payload)
+                saved = save_store_menu(store_id, payload)
             except (ValueError, json.JSONDecodeError) as exc:
                 self.send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                 return
@@ -658,6 +685,7 @@ class LaifaHandler(BaseHTTPRequestHandler):
                 conn.close()
 
             updated = row_to_order(updated_row)
+            updated["storeId"] = resolve_store_id(query)
             broadcast_event("order_updated", updated)
             self.send_json(HTTPStatus.OK, updated)
             return
@@ -682,7 +710,7 @@ class LaifaHandler(BaseHTTPRequestHandler):
             if cur.rowcount == 0:
                 self.send_json(HTTPStatus.NOT_FOUND, {"error": "找不到該筆訂單"})
                 return
-            broadcast_event("order_deleted", {"orderNo": order_no})
+            broadcast_event("order_deleted", {"orderNo": order_no, "storeId": resolve_store_id(query)})
             self.send_json(HTTPStatus.OK, {"deleted": True, "orderNo": order_no})
             return
 

@@ -11,38 +11,42 @@ service cloud.firestore {
       return isSignedIn() && request.auth.token.firebase.sign_in_provider == 'password';
     }
 
-    // 門市全菜單與今日甜點小白板：所有顧客皆可即時讀取，僅員工可修改發布
-    match /settings/{docId} {
-      allow read: if true;
-      allow write: if isStaff();
-    }
+    // 五家分店各自獨立資料空間：stores/{storeId}/...
+    // 分店代碼：wall（來發咖啡城）、good（來發咖啡佳）、ying（來發咖啡鶯）、lab（來發咖啡所）、shot（來發咖啡峽）
+    match /stores/{storeId} {
+      // 各分店獨立全菜單與今日甜點小白板：顧客可讀取、僅員工可編輯發布
+      match /settings/{docId} {
+        allow read: if true;
+        allow write: if isStaff();
+      }
 
-    // 每日取餐序號計數器：僅允許從 1 開始並嚴格每次 +1
-    match /counters/{dateId} {
-      allow read: if isSignedIn();
-      allow create: if isSignedIn() && request.resource.data.seq == 1;
-      allow update: if isSignedIn() && request.resource.data.seq == resource.data.seq + 1;
-      allow delete: if false;
-    }
+      // 各分店獨立每日取餐序號計數器：僅允許從 1 開始並嚴格每次 +1
+      match /counters/{dateId} {
+        allow read: if isSignedIn();
+        allow create: if isSignedIn() && request.resource.data.seq == 1;
+        allow update: if isSignedIn() && request.resource.data.seq == resource.data.seq + 1;
+        allow delete: if false;
+      }
 
-    // 訂單集合：
-    // - 顧客（匿名登入）僅能建立自己的 pending 訂單，且不得自行勾選會員優惠（isMember 必為 false）
-    // - 顧客僅能查詢自己的訂單進度，無法修改或刪除任何訂單
-    // - 員工（Email/Password 登入）可檢視全部訂單、修改訂單內容／狀態／會員折抵，並可刪除誤植訂單
-    match /orders/{orderId} {
-      allow create: if isSignedIn()
-        && request.resource.data.customerUid == request.auth.uid
-        && request.resource.data.status == 'pending'
-        && request.resource.data.isMember == false
-        && request.resource.data.items is list
-        && request.resource.data.items.size() > 0;
+      // 各分店獨立訂單集合：
+      // - 顧客（匿名登入）僅能建立自己的 pending 訂單，且不得自行勾選會員（isMember 必為 false）
+      // - 顧客僅能查詢自己的訂單進度，無法修改或刪除任何訂單
+      // - 員工（Email/Password 登入）可檢視該店全部訂單、修改訂單內容／狀態／會員折抵，並可刪除誤植訂單
+      match /orders/{orderId} {
+        allow create: if isSignedIn()
+          && request.resource.data.customerUid == request.auth.uid
+          && request.resource.data.status == 'pending'
+          && request.resource.data.isMember == false
+          && request.resource.data.items is list
+          && request.resource.data.items.size() > 0;
 
-      allow read: if isStaff()
-        || (isSignedIn() && resource.data.customerUid == request.auth.uid);
+        allow read: if isStaff()
+          || (isSignedIn() && resource.data.customerUid == request.auth.uid);
 
-      allow update: if isStaff();
+        allow update: if isStaff();
 
-      allow delete: if isStaff();
+        allow delete: if isStaff();
+      }
     }
   }
 }

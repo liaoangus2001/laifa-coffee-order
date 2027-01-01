@@ -1,11 +1,12 @@
 /**
- * 統一訂單與全菜單資料服務層（自動支援兩種執行模式）
- * 1. Firebase 雲端模式（GitHub Pages 免費架設首選）：Firebase Auth + Firestore 即時推播
- * 2. 本機伺服器模式（未填寫 firebase-config.js 且於 localhost 執行時）：server.py + SQLite + SSE
+ * 統一訂單與全菜單資料服務層（支援五家分店完全獨立資料空間）
+ * 1. Firebase 雲端模式：stores/{storeId}/settings/storeMenu、counters/{date}、orders/{orderId}
+ * 2. 本機伺服器模式：/api/menu?store={storeId}、/api/orders?store={storeId} 等
  */
 
 import { firebaseConfig, isFirebaseConfigured } from './firebase-config.js';
 import { MENU_ITEMS, MEMBER_ITEM_DISCOUNT, TAKEOUT_DRINK_DISCOUNT } from './menu-data.js';
+import { getStoreById } from './stores.js';
 
 const FIREBASE_VERSION = '11.6.0';
 const LOCAL_STAFF_TOKEN_KEY = 'laifa_staff_token_v1';
@@ -121,14 +122,14 @@ export function recalculateOrderTotals(items, diningMode, isMember) {
 }
 
 /* ==========================================================================
-   全門市菜單與今日甜點白板 API（顧客即時讀取、員工自由編輯）
+   各分店獨立全菜單與今日甜點白板 API
    ========================================================================== */
 
-export async function fetchStoreMenu() {
+export async function fetchStoreMenu(storeId) {
   const mode = getBackendMode();
   if (mode === 'local') {
     try {
-      const res = await fetch('/api/menu');
+      const res = await fetch(`/api/menu?store=${encodeURIComponent(storeId)}`);
       if (res.ok) return normalizeStoreMenuDoc(await res.json());
     } catch {
       // 降級預設菜單
@@ -139,24 +140,9 @@ export async function fetchStoreMenu() {
   if (mode === 'firebase') {
     try {
       const { db, fsMod } = await getFirebase();
-      const snap = await fsMod.getDoc(fsMod.doc(db, 'settings', 'storeMenu'));
+      const snap = await fsMod.getDoc(fsMod.doc(db, 'stores', storeId, 'settings', 'storeMenu'));
       if (snap.exists()) {
         return normalizeStoreMenuDoc(snap.data());
-      }
-      // 向下相容舊版 dessertBoard 文件
-      const legacyBoard = await fsMod.getDoc(fsMod.doc(db, 'settings', 'dessertBoard'));
-      if (legacyBoard.exists()) {
-        const b = legacyBoard.data();
-        const desserts = (b.items || []).map((it) => ({
-          ...it,
-          category: 'dessert',
-          isDrink: false
-        }));
-        return normalizeStoreMenuDoc({
-          items: [...getDefaultStoreMenu().items, ...desserts],
-          dessertNote: b.note || '',
-          updatedAt: b.updatedAt || ''
-        });
       }
     } catch {
       // 降級預設菜單
@@ -165,19 +151,18 @@ export async function fetchStoreMenu() {
   return getDefaultStoreMenu();
 }
 
-export async function subscribeStoreMenu(onMenuChange) {
+export async function subscribeStoreMenu(storeId, onMenuChange) {
   const mode = getBackendMode();
   if (mode === 'firebase') {
     try {
       const { db, fsMod } = await getFirebase();
       return fsMod.onSnapshot(
-        fsMod.doc(db, 'settings', 'storeMenu'),
-        async (snap) => {
+        fsMod.doc(db, 'stores', storeId, 'settings', 'storeMenu'),
+        (snap) => {
           if (snap.exists()) {
             onMenuChange(normalizeStoreMenuDoc(snap.data()));
           } else {
-            const fallback = await fetchStoreMenu();
-            onMenuChange(fallback);
+            onMenuChange(getDefaultStoreMenu());
           }
         },
         () => {
@@ -192,7 +177,7 @@ export async function subscribeStoreMenu(onMenuChange) {
 
   if (mode === 'local') {
     const sync = async () => {
-      onMenuChange(await fetchStoreMenu());
+      onMenuChange(await fetchStoreMenu(storeId));
     };
     await sync();
     const timer = setInterval(sync, 6000);
@@ -203,10 +188,11 @@ export async function subscribeStoreMenu(onMenuChange) {
   return () => {};
 }
 
-export async function saveStoreMenu(menuPayload) {
+export async function saveStoreMenu(storeId, menuPayload) {
   const mode = getBackendMode();
   const updatedAt = formatDateTime(new Date()).slice(0, 16);
   const cleanPayload = {
+    storeId,
     items: (menuPayload.items || []).map((it, idx) => {
       const category = it.category || 'black';
       const isDrink = category !== 'dessert';
@@ -246,7 +232,7 @@ export async function saveStoreMenu(menuPayload) {
 
   if (mode === 'local') {
     const token = sessionStorage.getItem(LOCAL_STAFF_TOKEN_KEY) || '';
-    const res = await fetch('/api/staff/menu', {
+    const res = await fetch(`/api/staff/menu?store=${encodeURIComponent(storeId)}`, {
       method: 'PUT',
       headers: {
         'Content-Type': 'application/json',
@@ -265,32 +251,33 @@ export async function saveStoreMenu(menuPayload) {
   }
 
   const { db, fsMod } = await getFirebase();
-  await fsMod.setDoc(fsMod.doc(db, 'settings', 'storeMenu'), cleanPayload);
+  await fsMod.setDoc(fsMod.doc(db, 'stores', storeId, 'settings', 'storeMenu'), cleanPayload);
   return normalizeStoreMenuDoc(cleanPayload);
 }
 
 /* ==========================================================================
-   顧客端下單與查詢 API
+   顧客端下單與查詢 API（依分店獨立隔離）
    ========================================================================== */
 
-export async function placeCustomerOrder(payload) {
+export async function placeCustomerOrder(storeId, payload) {
   const mode = getBackendMode();
   if (mode === 'unconfigured') {
     throw new Error('系統尚未完成 Firebase 設定，請聯繫門市管理員');
   }
 
   if (mode === 'local') {
-    const res = await fetch('/api/orders', {
+    const res = await fetch(`/api/orders?store=${encodeURIComponent(storeId)}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
     });
     const data = await res.json();
-    if (!res.ok) {
-      throw new Error(data.error || '送出訂單失敗');
-    }
+    if (!res.ok) throw new Error(data.error || '送出訂單失敗');
     return data;
   }
+
+  const store = getStoreById(storeId);
+  const prefix = store?.orderPrefix || 'LF';
 
   const { auth, db, authMod, fsMod } = await getFirebase();
   if (!auth.currentUser) {
@@ -302,17 +289,18 @@ export async function placeCustomerOrder(payload) {
   const createdAt = formatDateTime(now);
   const createdAtMs = now.getTime();
 
-  const counterRef = fsMod.doc(db, 'counters', businessDate);
-  const orderRef = fsMod.doc(fsMod.collection(db, 'orders'));
+  const counterRef = fsMod.doc(db, 'stores', storeId, 'counters', businessDate);
+  const orderRef = fsMod.doc(fsMod.collection(db, 'stores', storeId, 'orders'));
 
   const createdOrder = await fsMod.runTransaction(db, async (tx) => {
     const snap = await tx.get(counterRef);
     const nextSeq = snap.exists() ? Number(snap.data().seq || 0) + 1 : 1;
-    const orderNo = `LF-${String(nextSeq).padStart(3, '0')}`;
-
+    const orderNo = `${prefix}-${String(nextSeq).padStart(3, '0')}`;
     const totals = recalculateOrderTotals(payload.items, payload.diningMode, false);
 
     const orderDoc = {
+      storeId,
+      storeName: store?.name || '',
       orderNo,
       customerUid: uid,
       businessDate,
@@ -338,13 +326,13 @@ export async function placeCustomerOrder(payload) {
   return createdOrder;
 }
 
-export async function fetchCustomerOrderSnapshot(order) {
+export async function fetchCustomerOrderSnapshot(storeId, order) {
   const mode = getBackendMode();
   if (mode === 'local') {
     if (!order?.orderNo || !order?.receiptToken) return null;
     try {
       const res = await fetch(
-        `/api/orders/${encodeURIComponent(order.orderNo)}/status?token=${encodeURIComponent(order.receiptToken)}`
+        `/api/orders/${encodeURIComponent(order.orderNo)}/status?store=${encodeURIComponent(storeId)}&token=${encodeURIComponent(order.receiptToken)}`
       );
       if (res.status === 404) return { deleted: true };
       if (!res.ok) return null;
@@ -357,10 +345,8 @@ export async function fetchCustomerOrderSnapshot(order) {
   if (mode === 'firebase' && order?.docId) {
     try {
       const { auth, db, authMod, fsMod } = await getFirebase();
-      if (!auth.currentUser) {
-        await authMod.signInAnonymously(auth);
-      }
-      const snap = await fsMod.getDoc(fsMod.doc(db, 'orders', order.docId));
+      if (!auth.currentUser) await authMod.signInAnonymously(auth);
+      const snap = await fsMod.getDoc(fsMod.doc(db, 'stores', storeId, 'orders', order.docId));
       if (!snap.exists()) return { deleted: true };
       return { docId: snap.id, ...snap.data() };
     } catch {
@@ -370,22 +356,17 @@ export async function fetchCustomerOrderSnapshot(order) {
   return null;
 }
 
-export async function subscribeCustomerOrderStatus(order, onOrderUpdate) {
+export async function subscribeCustomerOrderStatus(storeId, order, onOrderUpdate) {
   const mode = getBackendMode();
   if (mode === 'firebase' && order?.docId) {
     try {
       const { auth, db, authMod, fsMod } = await getFirebase();
-      if (!auth.currentUser) {
-        await authMod.signInAnonymously(auth);
-      }
+      if (!auth.currentUser) await authMod.signInAnonymously(auth);
       return fsMod.onSnapshot(
-        fsMod.doc(db, 'orders', order.docId),
+        fsMod.doc(db, 'stores', storeId, 'orders', order.docId),
         (snap) => {
-          if (snap.exists()) {
-            onOrderUpdate({ docId: snap.id, ...snap.data() });
-          } else {
-            onOrderUpdate({ deleted: true });
-          }
+          if (snap.exists()) onOrderUpdate({ docId: snap.id, ...snap.data() });
+          else onOrderUpdate({ deleted: true });
         },
         () => {}
       );
@@ -395,17 +376,17 @@ export async function subscribeCustomerOrderStatus(order, onOrderUpdate) {
   }
 
   const timer = setInterval(async () => {
-    const latest = await fetchCustomerOrderSnapshot(order);
+    const latest = await fetchCustomerOrderSnapshot(storeId, order);
     if (latest) onOrderUpdate(latest);
   }, 4000);
   return () => clearInterval(timer);
 }
 
 /* ==========================================================================
-   員工端登入、訂單查詢、修改與刪除 API
+   員工端登入、各分店獨立訂單查詢、修改與刪除 API
    ========================================================================== */
 
-export async function checkStaffSession() {
+export async function checkStaffSession(storeId) {
   const mode = getBackendMode();
   if (mode === 'unconfigured') return false;
 
@@ -413,7 +394,7 @@ export async function checkStaffSession() {
     const token = sessionStorage.getItem(LOCAL_STAFF_TOKEN_KEY) || '';
     if (!token) return false;
     try {
-      const res = await fetch('/api/staff/orders?scope=today', {
+      const res = await fetch(`/api/staff/orders?store=${encodeURIComponent(storeId)}&scope=today`, {
         headers: { Authorization: `Bearer ${token}` }
       });
       if (res.ok) return true;
@@ -496,11 +477,11 @@ export async function logoutStaff() {
   }
 }
 
-export async function fetchTodayOrdersForStaff() {
+export async function fetchTodayOrdersForStaff(storeId) {
   const mode = getBackendMode();
   if (mode === 'local') {
     const token = sessionStorage.getItem(LOCAL_STAFF_TOKEN_KEY) || '';
-    const res = await fetch('/api/staff/orders?scope=today', {
+    const res = await fetch(`/api/staff/orders?store=${encodeURIComponent(storeId)}&scope=today`, {
       headers: { Authorization: `Bearer ${token}` }
     });
     if (res.status === 401) {
@@ -515,7 +496,7 @@ export async function fetchTodayOrdersForStaff() {
   const { db, fsMod } = await getFirebase();
   const today = getLocalDateStr();
   const q = fsMod.query(
-    fsMod.collection(db, 'orders'),
+    fsMod.collection(db, 'stores', storeId, 'orders'),
     fsMod.where('businessDate', '==', today)
   );
   const snap = await fsMod.getDocs(q);
@@ -528,12 +509,10 @@ export async function fetchTodayOrdersForStaff() {
   return list;
 }
 
-export async function subscribeStaffOrders({
-  onOrdersSnapshot,
-  onNewOrder,
-  onConnectionChange,
-  onUnauthorized
-}) {
+export async function subscribeStaffOrders(
+  storeId,
+  { onOrdersSnapshot, onNewOrder, onConnectionChange, onUnauthorized }
+) {
   const mode = getBackendMode();
 
   if (mode === 'local') {
@@ -542,7 +521,7 @@ export async function subscribeStaffOrders({
 
     const syncAll = async () => {
       try {
-        const list = await fetchTodayOrdersForStaff();
+        const list = await fetchTodayOrdersForStaff(storeId);
         ordersMap = new Map(list.map((o) => [o.orderNo, o]));
         onOrdersSnapshot(list);
       } catch (err) {
@@ -553,11 +532,14 @@ export async function subscribeStaffOrders({
 
     await syncAll();
 
-    const es = new EventSource(`/api/staff/events?token=${encodeURIComponent(token)}`);
+    const es = new EventSource(
+      `/api/staff/events?store=${encodeURIComponent(storeId)}&token=${encodeURIComponent(token)}`
+    );
     es.addEventListener('connected', () => onConnectionChange(true, '即時連線中'));
     es.addEventListener('new_order', (e) => {
       try {
         const order = JSON.parse(e.data);
+        if (order.storeId && order.storeId !== storeId) return;
         ordersMap.set(order.orderNo, order);
         onOrdersSnapshot([...ordersMap.values()].sort((a, b) => (b.id || 0) - (a.id || 0)));
         onNewOrder(order);
@@ -568,6 +550,7 @@ export async function subscribeStaffOrders({
     es.addEventListener('order_updated', (e) => {
       try {
         const order = JSON.parse(e.data);
+        if (order.storeId && order.storeId !== storeId) return;
         ordersMap.set(order.orderNo, order);
         onOrdersSnapshot([...ordersMap.values()].sort((a, b) => (b.id || 0) - (a.id || 0)));
       } catch {
@@ -577,6 +560,7 @@ export async function subscribeStaffOrders({
     es.addEventListener('order_deleted', (e) => {
       try {
         const data = JSON.parse(e.data);
+        if (data.storeId && data.storeId !== storeId) return;
         ordersMap.delete(data.orderNo);
         onOrdersSnapshot([...ordersMap.values()].sort((a, b) => (b.id || 0) - (a.id || 0)));
       } catch {
@@ -595,7 +579,7 @@ export async function subscribeStaffOrders({
   const { db, fsMod } = await getFirebase();
   const today = getLocalDateStr();
   const q = fsMod.query(
-    fsMod.collection(db, 'orders'),
+    fsMod.collection(db, 'stores', storeId, 'orders'),
     fsMod.where('businessDate', '==', today)
   );
 
@@ -635,7 +619,7 @@ export async function subscribeStaffOrders({
   return unsub;
 }
 
-export async function updateStaffOrder(order, changes) {
+export async function updateStaffOrder(storeId, order, changes) {
   const mode = getBackendMode();
 
   const nextDiningMode = changes.diningMode ?? order.diningMode;
@@ -675,22 +659,25 @@ export async function updateStaffOrder(order, changes) {
 
   if (mode === 'local') {
     const token = sessionStorage.getItem(LOCAL_STAFF_TOKEN_KEY) || '';
-    const res = await fetch(`/api/staff/orders/${encodeURIComponent(order.orderNo)}`, {
-      method: 'PATCH',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`
-      },
-      body: JSON.stringify({
-        status: nextStatus,
-        diningMode: nextDiningMode,
-        tableNo: nextTableNo,
-        customerName: nextCustomerName,
-        isMember: nextIsMember,
-        note: nextNote,
-        items: nextItems
-      })
-    });
+    const res = await fetch(
+      `/api/staff/orders/${encodeURIComponent(order.orderNo)}?store=${encodeURIComponent(storeId)}`,
+      {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`
+        },
+        body: JSON.stringify({
+          status: nextStatus,
+          diningMode: nextDiningMode,
+          tableNo: nextTableNo,
+          customerName: nextCustomerName,
+          isMember: nextIsMember,
+          note: nextNote,
+          items: nextItems
+        })
+      }
+    );
     if (res.status === 401) {
       const err = new Error('UNAUTHORIZED');
       err.code = 401;
@@ -702,7 +689,7 @@ export async function updateStaffOrder(order, changes) {
   }
 
   const { db, fsMod } = await getFirebase();
-  const ref = fsMod.doc(db, 'orders', order.docId);
+  const ref = fsMod.doc(db, 'stores', storeId, 'orders', order.docId);
   const patchDoc = {
     status: nextStatus,
     diningMode: nextDiningMode,
@@ -719,22 +706,25 @@ export async function updateStaffOrder(order, changes) {
   return { ...order, ...patchDoc };
 }
 
-export async function updateStaffOrderStatus(order, newStatus) {
-  return updateStaffOrder(order, { status: newStatus });
+export async function updateStaffOrderStatus(storeId, order, newStatus) {
+  return updateStaffOrder(storeId, order, { status: newStatus });
 }
 
-export async function updateStaffOrderMember(order, isMember) {
-  return updateStaffOrder(order, { isMember });
+export async function updateStaffOrderMember(storeId, order, isMember) {
+  return updateStaffOrder(storeId, order, { isMember });
 }
 
-export async function deleteStaffOrder(order) {
+export async function deleteStaffOrder(storeId, order) {
   const mode = getBackendMode();
   if (mode === 'local') {
     const token = sessionStorage.getItem(LOCAL_STAFF_TOKEN_KEY) || '';
-    const res = await fetch(`/api/staff/orders/${encodeURIComponent(order.orderNo)}`, {
-      method: 'DELETE',
-      headers: { Authorization: `Bearer ${token}` }
-    });
+    const res = await fetch(
+      `/api/staff/orders/${encodeURIComponent(order.orderNo)}?store=${encodeURIComponent(storeId)}`,
+      {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` }
+      }
+    );
     if (res.status === 401) {
       const err = new Error('UNAUTHORIZED');
       err.code = 401;
@@ -746,6 +736,6 @@ export async function deleteStaffOrder(order) {
   }
 
   const { db, fsMod } = await getFirebase();
-  await fsMod.deleteDoc(fsMod.doc(db, 'orders', order.docId));
+  await fsMod.deleteDoc(fsMod.doc(db, 'stores', storeId, 'orders', order.docId));
   return { deleted: true, orderNo: order.orderNo };
 }

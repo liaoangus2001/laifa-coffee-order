@@ -496,6 +496,11 @@
   border-color: var(--ink-primary);
 }
 
+.staff-store-select {
+  border-color: var(--ink-primary);
+  font-weight: 700;
+}
+
 .board-dialog {
   max-width: min(680px, calc(100vw - 20px));
 }

@@ -1,6 +1,5 @@
 import {
   CATEGORIES,
-  MENU_ITEMS,
   TEMP_LABELS,
   ICE_OPTIONS,
   SUGAR_OPTIONS,
@@ -8,6 +7,7 @@ import {
   DESSERT_HEAT_OPTIONS,
   TAKEOUT_DRINK_DISCOUNT
 } from './menu-data.js';
+import { STORES, getStoreFromUrl } from './stores.js';
 import {
   placeCustomerOrder,
   fetchCustomerOrderSnapshot,
@@ -16,9 +16,12 @@ import {
   getDefaultStoreMenu
 } from './order-service.js';
 
+const activeStore = getStoreFromUrl();
+const STORE_ID = activeStore?.id || '';
+
 const STORAGE_KEYS = {
-  CART: 'laifa_order_cart_v1',
-  MY_ORDERS: 'laifa_customer_orders_v1'
+  CART: `laifa_order_cart_v2_${STORE_ID}`,
+  MY_ORDERS: `laifa_customer_orders_v2_${STORE_ID}`
 };
 
 const CUSTOMER_STATUS_TEXT = {
@@ -31,15 +34,16 @@ const CUSTOMER_STATUS_TEXT = {
 };
 
 const state = {
+  store: activeStore,
   diningMode: 'dine-in', // 'dine-in' | 'takeout'
-  tableNo: 'A1',
+  tableNo: activeStore?.tables?.[0] || 'A1',
   customerName: '',
   activeCategory: 'all',
   searchQuery: '',
   storeMenu: getDefaultStoreMenu(),
   menuLoaded: false,
-  cart: loadJSON(STORAGE_KEYS.CART, []),
-  myOrders: loadJSON(STORAGE_KEYS.MY_ORDERS, []),
+  cart: STORE_ID ? loadJSON(STORAGE_KEYS.CART, []) : [],
+  myOrders: STORE_ID ? loadJSON(STORAGE_KEYS.MY_ORDERS, []) : [],
   modalItem: null,
   editingCartKey: null,
   modalQty: 1,
@@ -49,6 +53,11 @@ const state = {
 };
 
 const els = {
+  storePickerScreen: document.getElementById('storePickerScreen'),
+  storePickerGrid: document.getElementById('storePickerGrid'),
+  appShell: document.getElementById('appShell'),
+  brandTitle: document.getElementById('brandTitle'),
+  brandSubtitle: document.getElementById('brandSubtitle'),
   switchBtns: document.querySelectorAll('.switch-btn'),
   tableField: document.getElementById('tableField'),
   tableSelect: document.getElementById('tableSelect'),
@@ -769,7 +778,7 @@ async function submitOrder() {
   };
 
   try {
-    const data = await placeCustomerOrder(payload);
+    const data = await placeCustomerOrder(STORE_ID, payload);
 
     const receipt = {
       orderNo: data.orderNo,
@@ -841,14 +850,14 @@ function applyLatestOrderToLocal(target, latest) {
 }
 
 async function refreshSingleOrderStatus(order) {
-  const latest = await fetchCustomerOrderSnapshot(order);
+  const latest = await fetchCustomerOrderSnapshot(STORE_ID, order);
   applyLatestOrderToLocal(order, latest);
   return order;
 }
 
 async function startReceiptStatusWatch(receipt) {
   stopStatusPolling();
-  state.unsubscribeStatus = await subscribeCustomerOrderStatus(receipt, (latest) => {
+  state.unsubscribeStatus = await subscribeCustomerOrderStatus(STORE_ID, receipt, (latest) => {
     if (applyLatestOrderToLocal(receipt, latest)) {
       saveMyOrders();
       if (els.receiptDialog.open && state.lastReceipt?.orderNo === receipt.orderNo) {
@@ -889,7 +898,7 @@ function renderReceipt(receipt) {
 
   els.receiptContent.innerHTML = `
     <div class="receipt-shop">
-      <h4 class="receipt-shop-name">來發咖啡 LAIFA COFFEE</h4>
+      <h4 class="receipt-shop-name">${escapeHtml(state.store.name)}｜${escapeHtml(state.store.englishName)}</h4>
       <p class="receipt-order-no">${escapeHtml(receipt.orderNo)}</p>
       <small>${escapeHtml(receipt.timeStr)}</small>
       <div>
@@ -949,7 +958,7 @@ function renderReceipt(receipt) {
 
 function formatReceiptPlainText(receipt) {
   const lines = [
-    '【來發咖啡 LAIFA COFFEE 點餐單】',
+    `【${state.store.name} ${state.store.englishName} 點餐單】`,
     `單號：${receipt.orderNo}`,
     `時間：${receipt.timeStr}`,
     `方式：${receipt.diningLabel}`,
@@ -1193,14 +1202,60 @@ function initEvents() {
   bindDialogBackdropClose(els.historyDialog);
 }
 
+function renderStorePicker() {
+  els.storePickerScreen.classList.remove('is-hidden');
+  els.appShell.classList.add('is-hidden');
+  document.title = '來發咖啡｜請選擇點餐門市';
+
+  els.storePickerGrid.innerHTML = '';
+  for (const s of STORES) {
+    const a = document.createElement('a');
+    a.className = 'store-choice-link';
+    a.href = `?store=${encodeURIComponent(s.id)}`;
+    a.innerHTML = `
+      <div>
+        <div class="store-choice-name">${escapeHtml(s.name)}</div>
+        <div class="store-choice-meta">${escapeHtml(s.englishName)}・${escapeHtml(s.area)}</div>
+      </div>
+      <span class="store-choice-arrow">進入點餐 →</span>
+    `;
+    els.storePickerGrid.appendChild(a);
+  }
+}
+
+function setupStoreBranding() {
+  const s = state.store;
+  document.title = `${s.name}｜點餐系統 ${s.englishName}`;
+  els.brandTitle.textContent = s.name;
+  els.brandSubtitle.textContent = `${s.englishName}・${s.area}`;
+
+  els.tableSelect.innerHTML = '';
+  for (const t of s.tables) {
+    const opt = document.createElement('option');
+    opt.value = t;
+    opt.textContent = t;
+    els.tableSelect.appendChild(opt);
+  }
+  state.tableNo = s.tables[0] || 'A1';
+  els.tableSelect.value = state.tableNo;
+}
+
 function init() {
+  if (!state.store) {
+    renderStorePicker();
+    return;
+  }
+
+  els.storePickerScreen.classList.add('is-hidden');
+  els.appShell.classList.remove('is-hidden');
+  setupStoreBranding();
   initEvents();
   renderCategoryTabs();
   renderMenu();
   renderCart();
 
-  // 即時訂閱門市全菜單與今日甜點小白板
-  subscribeStoreMenu((menu) => {
+  // 即時訂閱本分店獨立全菜單與今日甜點小白板
+  subscribeStoreMenu(STORE_ID, (menu) => {
     state.storeMenu = menu || getDefaultStoreMenu();
     state.menuLoaded = true;
     renderMenu();
